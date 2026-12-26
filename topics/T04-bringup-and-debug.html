@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>T04 ��� Post-silicon bring-up &amp; debug methodology</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body><main>
+<p class="home"><a href="../index.html">All study pages</a></p>
+<h1 id="t04--post-silicon-bring-up--debug-methodology">T04 — Post-silicon bring-up &amp; debug methodology</h1>
+<blockquote>
+<p><strong>Covers:</strong> First power-on, boot, triage, root-cause analysis, design of experiments (DOE), validation and test planning, test types, standards compliance and interoperability testing</p>
+</blockquote>
+<hr />
+<h2 id="1-cheat-sheet">1. Cheat sheet</h2>
+<blockquote>
+<p><strong>About 4 hours in all.</strong> First sitting: sections 1 and 3. Second: sections 4, 5 and the scenario questions. Third: one exercise and the quiz.</p>
+</blockquote>
+<ol type="1">
+<li><strong>Order of first power-on:</strong> rails, clocks, reset release, debug access (JTAG), boot ROM, memory, high-speed links, OS, workloads. Each step depends on the one before it.</li>
+<li><strong>Before power, check for shorts.</strong> Measure rail resistance to ground, set current limits, then power up in sequence.</li>
+<li><strong>A failure goes through stages:</strong> pre-sighting (seen once), sighting (repeatable), bug (confirmed, has an owner and plan), resolution (<a href="https://www.cise.ufl.edu/research/cad/Publications/dt17.pdf">UF survey</a>).</li>
+<li><strong>Reproduce first, then localize, then root-cause.</strong> A fix without a reproducer can't be proven.</li>
+<li><strong>Observability is the main limit.</strong> Silicon shows about a hundred hardware signals per run, and trace buffers hold a few hundred signals for a few thousand cycles (<a href="https://www.cise.ufl.edu/research/cad/Publications/dt17.pdf">same survey</a>).</li>
+<li><strong>Ask what it follows:</strong> the chip, the board, the slot, the firmware, the test or the lab station. Swap one at a time.</li>
+<li><strong>Voltage, frequency and temperature are debug tools.</strong> How a failure moves with each one points to a class of cause.</li>
+<li><strong>Slow path:</strong> worse at low voltage or high frequency. <strong>Hold violation:</strong> doesn't improve when you slow the clock.</li>
+<li><strong>DOE changes several factors on purpose</strong> so you can see interactions. A two-level full factorial needs 2^k runs (<a href="https://itl.nist.gov/div898/handbook/pri/section3/pri3331.htm">NIST</a>).</li>
+<li><strong>A workaround is not a root cause.</strong> Close a bug with mechanism, proof, fix, and a test that would catch it next time.</li>
+</ol>
+<h2 id="2-why-it-matters">2. Why it matters</h2>
+<p>Debug or root-cause work appears in <strong>all 21 jobs</strong>, and <strong>15 of 21</strong> name bring-up: #2, 5, 6, 7, 8, 9, 11, 12, 15, 16, 17, 18, 19, 20 and 21. (Counted from short job summaries, not the full postings.)</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>What the posting asks</th>
+<th>Jobs</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Lead bring-up from first power-on to sign-off</td>
+<td>NVIDIA #2, Google #5 and #9, Ayar Labs #17, TYLsemi #19</td>
+</tr>
+<tr class="even">
+<td>Design of experiments</td>
+<td>NVIDIA #1, Astera Labs #15</td>
+</tr>
+<tr class="odd">
+<td>Validation and test planning</td>
+<td>15 jobs, see <a href="../index.html#jobs">the 21 jobs</a></td>
+</tr>
+<tr class="even">
+<td>Reproduce silicon failures on emulation or FPGA</td>
+<td>Qualcomm #20</td>
+</tr>
+<tr class="odd">
+<td>Boot and initialization firmware on first silicon</td>
+<td>Etched #16</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="3-core-concepts">3. Core concepts</h2>
+<h3 id="30-the-basics-in-plain-words">3.0 The basics in plain words</h3>
+<ul>
+<li><strong>Validation</strong> asks whether the real chip does its job in real conditions. <strong>Verification</strong> asks the same of the design before it is built. <strong>Production test</strong> checks each manufactured part for defects.</li>
+<li><strong>Bring-up</strong> is the first stretch of validation: from a chip that has never had power to one that runs software.</li>
+<li><strong>A chip needs four things before it can do anything:</strong> power at the right voltage, a clock to step it, a reset to put it in a known state, and code or a debugger to tell it what to do.</li>
+<li><strong>Debug</strong> is a search. Each measurement should cut the list of possible causes, ideally in half. If a measurement can't change your mind, skip it.</li>
+<li><strong>Margin</strong> is how far you are from failing. A chip that passes with no margin will fail on another board, on a hotter day or two years later.</li>
+</ul>
+<h3 id="31-the-dependency-chain">3.1 The dependency chain</h3>
+<pre><code> Rails ──&gt; Clocks ──&gt; Reset ──&gt; JTAG/ID ──&gt; Boot ROM ──&gt; Memory ──&gt; PCIe/IO ──&gt; OS ──&gt; Workload
+  PMIC      ref, PLL   released   IDCODE      UART text    training    link up     driver   stress</code></pre>
+<p>If a stage fails, don't debug anything to its right. If the PLL hasn't locked, a missing boot message tells you nothing new.</p>
+<h3 id="32-why-reset-is-the-classic-first-silicon-problem">3.2 Why reset is the classic first-silicon problem</h3>
+<p>Reset must stay asserted until the rails are in range and the clock is stable. Three ideas cover most questions:</p>
+<ul>
+<li><strong>Power-on reset (POR):</strong> a circuit holds the chip in reset until the supply crosses a threshold. A slow or non-monotonic ramp can release it early or twice.</li>
+<li><strong>Assert asynchronously, release synchronously.</strong> Asserting needs no clock. Releasing near a clock edge can make flops metastable, so the release goes through a synchronizer in each clock domain.</li>
+<li><strong>Reset domains have an order.</strong> If block A leaves reset while block B is still held, A can wait forever for a reply, or can sample an unknown value.</li>
+</ul>
+<p>Why simulation misses it: RTL simulation often has ideal supplies and optimistic handling of X (unknown) values. Real ramps, analog lock times and random power-up flop states only appear in silicon.</p>
+<h3 id="33-kinds-of-post-silicon-work">3.3 Kinds of post-silicon work</h3>
+<p>The <a href="https://www.cise.ufl.edu/research/cad/Publications/dt17.pdf">UF survey</a> separates five activities:</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Activity</th>
+<th>Question it answers</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Power-on debug</td>
+<td>Does it power up reliably? A stable recipe can take days to weeks</td>
+</tr>
+<tr class="even">
+<td>Basic logic validation</td>
+<td>Do the blocks work together under directed and random tests?</td>
+</tr>
+<tr class="odd">
+<td>HW/SW compatibility</td>
+<td>Does it work across operating systems, applications and peripherals?</td>
+</tr>
+<tr class="even">
+<td>Electrical validation</td>
+<td>Is there margin across process, voltage and temperature?</td>
+</tr>
+<tr class="odd">
+<td>Speed-path validation</td>
+<td>Which paths limit frequency?</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="34-reading-a-failure-from-its-vft-behaviour">3.4 Reading a failure from its V/F/T behaviour</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Failure gets worse when...</th>
+<th>Suspect first</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Voltage drops or frequency rises</td>
+<td>Setup-time (slow) path, or supply droop</td>
+</tr>
+<tr class="even">
+<td>Voltage rises</td>
+<td>Hold violation, noise coupling, over-stress</td>
+</tr>
+<tr class="odd">
+<td>Frequency has no effect</td>
+<td>Hold violation, logic bug, clock-domain crossing</td>
+</tr>
+<tr class="even">
+<td>Hot</td>
+<td>Slow paths, leakage, DRAM retention</td>
+</tr>
+<tr class="odd">
+<td>Cold</td>
+<td>Hold paths, analog start-up, and slow paths at very low voltage</td>
+</tr>
+<tr class="even">
+<td>Activity changes suddenly</td>
+<td>Power delivery: di/dt droop</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>Simplification: these are starting points, not proof. At low voltage, cold can be slower than hot (temperature inversion).</em></p>
+<h3 id="35-design-of-experiments">3.5 Design of experiments</h3>
+<p>Changing one factor at a time misses <strong>interactions</strong>, where a factor only matters when another is at a certain level. A two-level full factorial runs every combination of low (−1) and high (+1).</p>
+<pre><code> Run  Volt  Temp  Preset        Effect of Temp = mean(all Temp = +1) − mean(all Temp = −1)
+  1    −     −      −           Interaction    = same sum, using the sign of Temp × Preset
+  2    +     −      −
+  3    −     +      −           3 factors -&gt; 2^3 = 8 runs
+  ...                           2 replicates -&gt; 16 runs</code></pre>
+<ul>
+<li><strong>Randomize</strong> the order, so drift (such as the lab warming up) doesn't look like a factor.</li>
+<li><strong>Replicate</strong>, so you can tell an effect from noise.</li>
+<li><strong>Block</strong> by things you can't randomize, such as board or station.</li>
+<li><strong>Fractional factorial:</strong> fewer runs, but some effects can't be told apart (aliasing). Good for screening many factors.</li>
+</ul>
+<h3 id="36-validation-planning">3.6 Validation planning</h3>
+<p>A plan is an argument for why the chip is ready. Build it in this order:</p>
+<ol type="1">
+<li><strong>Scope:</strong> features, modes, and what is left out, with the reason.</li>
+<li><strong>Risk ranking:</strong> score each feature by chance of a bug × damage if it escapes. New blocks, new process, clock and power crossings, and past escapes score high.</li>
+<li><strong>Test type</strong> for each risk (table below).</li>
+<li><strong>Conditions:</strong> voltage, temperature, speed, number of parts, firmware version.</li>
+<li><strong>Pass criteria,</strong> written before running. "Works" is not a criterion. "Zero uncorrectable errors in 24 h at 3 corners on 10 parts" is.</li>
+<li><strong>Coverage:</strong> requirement → test → result, so any gap is visible.</li>
+<li><strong>Sign-off:</strong> all planned tests run, open bugs reviewed, waivers signed by a named owner.</li>
+</ol>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Test type</th>
+<th>Finds</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Functional</td>
+<td>Features that don't meet the specification</td>
+</tr>
+<tr class="even">
+<td>Stress</td>
+<td>Races, droop, thermal and queue-full problems</td>
+</tr>
+<tr class="odd">
+<td>Performance</td>
+<td>Results below target</td>
+</tr>
+<tr class="even">
+<td>Characterization</td>
+<td>Where the limits are, and the spread between parts</td>
+</tr>
+<tr class="odd">
+<td>Compliance</td>
+<td>Breaks with a published standard</td>
+</tr>
+<tr class="even">
+<td>Interoperability</td>
+<td>Failures with other vendors' products, even when both comply</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Escape rate</strong> is usually bugs found after a stage ÷ all bugs found. Always state the stage, the time window and the baseline, because the number depends on all three.</p>
+<p><strong>Compliance example, PCIe:</strong> the test groups are transmitter, receiver with equalization, link layer, transaction layer, and lane margining. The receiver test targets a bit error rate of 1E-12 at 95% confidence, and lane margining is mandatory from 5.0 (<a href="https://graniteriverlabs.com/en-us/technical-blog/pcie-electrical-link-protocol-design-test">GRL</a>). Passing compliance doesn't replace interoperability tests against real partners.</p>
+<p>For boards, schematics and bench instruments see <a href="T18-boards-and-bench-measurement.html">T18</a>; for measurements see <a href="T12-lab-equipment.html">T12</a>.</p>
+<h2 id="4-how-a-validation-engineer-uses-it">4. How a validation engineer uses it</h2>
+<p><strong>Before silicon arrives:</strong> write the power-on plan with pass criteria per step, test the scripts on emulation or an older chip, prepare known-good boards, and agree who is on call from each team.</p>
+<p><strong>Scenario: first-silicon board won't boot (illustrative)</strong></p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Step</th>
+<th>Do</th>
+<th>Finding</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>1</td>
+<td>Check rails on a scope, not a multimeter</td>
+<td>All rails reach their targets</td>
+</tr>
+<tr class="even">
+<td>2</td>
+<td>Check reference clock and PLL lock</td>
+<td>Clock clean, lock bit set</td>
+</tr>
+<tr class="odd">
+<td>3</td>
+<td>Read JTAG IDCODE</td>
+<td>Correct, so the debug path and basic power are alive</td>
+</tr>
+<tr class="even">
+<td>4</td>
+<td>Watch UART</td>
+<td>Silent on 3 boots of 10</td>
+</tr>
+<tr class="odd">
+<td>5</td>
+<td>Halt over JTAG, read the program counter</td>
+<td>Stuck polling a "fabric ready" bit</td>
+</tr>
+<tr class="even">
+<td>6</td>
+<td>Trigger the scope on reset, view with the I/O rail</td>
+<td>On failing boots, reset releases while the I/O rail is still ramping</td>
+</tr>
+<tr class="odd">
+<td>7</td>
+<td>Delay reset by 5 ms in the board controller</td>
+<td>0 failures in 200 boots</td>
+</tr>
+<tr class="even">
+<td>8</td>
+<td>Prove it: put the delay back and sweep it</td>
+<td>Failure rate follows the delay</td>
+</tr>
+</tbody>
+</table></div>
+<p>Workaround: a longer reset delay. Root cause: reset release wasn't gated by that rail's power-good signal. Permanent fix: change the gating, and add a pre-silicon test with varied ramp times.</p>
+<p><strong>How many boots prove the fix?</strong> If the old rate was 30%, 200 clean boots is overwhelming. For a rare failure use the rule of three: zero failures in N runs means the rate is below about 3/N with 95% confidence (<a href="https://www.iol.unh.edu/sites/default/files/knowledgebase/ethernet/BER-How_Many_Bits_18Mar2003.pdf">UNH-IOL uses the same rule for bit errors</a>). To claim under 0.1%, you need about 3,000 clean boots.</p>
+<h2 id="5-common-failures--how-theyre-debugged">5. Common failures &amp; how they're debugged</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Symptom</th>
+<th>Likely causes</th>
+<th>First checks</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Rail hits its current limit at power-on</td>
+<td>Short, wrong part, latch-up</td>
+<td>Resistance to ground, thermal camera, another board</td>
+</tr>
+<tr class="even">
+<td>No JTAG IDCODE</td>
+<td>Test reset held, wrong voltage level, broken chain</td>
+<td>Probe TCK/TMS/TDO, try 1 MHz, check chain order</td>
+</tr>
+<tr class="odd">
+<td>JTAG works, UART silent</td>
+<td>Boot ROM stuck, wrong straps, no clock, wrong baud rate</td>
+<td>Program counter, strap register, clock output pin</td>
+</tr>
+<tr class="even">
+<td>Boots sometimes</td>
+<td>Reset or power race, metastability, marginal PLL lock</td>
+<td>Many-boot loop, trigger on reset, sweep ramp and delay</td>
+</tr>
+<tr class="odd">
+<td>Memory training fails</td>
+<td>Board routing, reference voltage, timing settings</td>
+<td>Per-lane margins, lower speed, swap board</td>
+</tr>
+<tr class="even">
+<td>Hangs only under load</td>
+<td>Droop, thermal limit, deadlock</td>
+<td>Rail at the die sense point, raise voltage slightly, dump queue state</td>
+</tr>
+<tr class="odd">
+<td>Wrong result, no error flagged</td>
+<td>Silent data corruption from a marginal core</td>
+<td>Compare against a reference result, repeat per core, sweep V/F</td>
+</tr>
+<tr class="even">
+<td>Fails on one station only</td>
+<td>Cable, probe, supply, software version</td>
+<td>Swap stations before blaming silicon</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Silent corruption is a real fleet problem.</strong> Google's "Cores that don't count" reports rare "mercurial" cores that compute wrong answers with no error signal (<a href="https://alastairreid.github.io/RelatedWork/papers/hochschild:hotos:2021">summary</a>).</p>
+<h2 id="6-key-terms-glossary">6. Key terms glossary</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Term</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Bring-up</td>
+<td>Getting new silicon from first power to running software</td>
+</tr>
+<tr class="even">
+<td>A0, B0</td>
+<td>Silicon revisions; a letter change usually means a full-layer change</td>
+</tr>
+<tr class="odd">
+<td>Respin</td>
+<td>Manufacturing the chip again with fixes</td>
+</tr>
+<tr class="even">
+<td>Sighting</td>
+<td>A repeatable failure not yet confirmed as a bug</td>
+</tr>
+<tr class="odd">
+<td>Triage</td>
+<td>Sorting failures by severity, owner and likely cause</td>
+</tr>
+<tr class="even">
+<td>Root cause</td>
+<td>The mechanism that explains every observation</td>
+</tr>
+<tr class="odd">
+<td>Errata</td>
+<td>Published list of known chip bugs and workarounds</td>
+</tr>
+<tr class="even">
+<td>POR</td>
+<td>Power-on reset</td>
+</tr>
+<tr class="odd">
+<td>PLL lock</td>
+<td>The clock generator has settled on its target frequency</td>
+</tr>
+<tr class="even">
+<td>Metastability</td>
+<td>A flop output stuck between 0 and 1 for a short, random time</td>
+</tr>
+<tr class="odd">
+<td>CDC</td>
+<td>Clock-domain crossing</td>
+</tr>
+<tr class="even">
+<td>X-propagation</td>
+<td>How unknown values spread in simulation</td>
+</tr>
+<tr class="odd">
+<td>Strap</td>
+<td>Pin level sampled at reset to choose a mode</td>
+</tr>
+<tr class="even">
+<td>IDCODE</td>
+<td>JTAG register that identifies the chip</td>
+</tr>
+<tr class="odd">
+<td>Trace buffer</td>
+<td>On-chip memory that records selected signals</td>
+</tr>
+<tr class="even">
+<td>Scan dump</td>
+<td>Reading flop states out through the scan chains</td>
+</tr>
+<tr class="odd">
+<td>Setup time</td>
+<td>How long data must be stable before the clock edge</td>
+</tr>
+<tr class="even">
+<td>Hold time</td>
+<td>How long data must be stable after the clock edge</td>
+</tr>
+<tr class="odd">
+<td>Droop</td>
+<td>A brief dip in supply when current jumps</td>
+</tr>
+<tr class="even">
+<td>Shmoo</td>
+<td>Pass/fail map across two conditions, usually voltage and frequency</td>
+</tr>
+<tr class="odd">
+<td>PVT</td>
+<td>Process, voltage, temperature</td>
+</tr>
+<tr class="even">
+<td>DOE</td>
+<td>Design of experiments</td>
+</tr>
+<tr class="odd">
+<td>Interaction</td>
+<td>One factor's effect depends on another's level</td>
+</tr>
+<tr class="even">
+<td>Escape</td>
+<td>A bug that a test stage should have caught and didn't</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="7-hands-on-practice">7. Hands-on practice</h2>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 1: find an interaction with a 2³ design</strong> (Python only, 20 minutes)</label>
+<ol type="1">
+<li>Save the code below as <code>doe.py</code> and run <code>python3 doe.py</code>.</li>
+<li>Rank the effects. The preset matters, but mostly when hot. That is the interaction.</li>
+<li>Remove the <code>random.shuffle</code> line and add a drift term that grows with each run. See which effect becomes wrong.</li>
+<li>Say the result aloud in one sentence, as you would in a debug meeting.</li>
+</ol></li>
+</ul>
+<pre class="python"><code>import itertools
+import random
+import statistics as st
+
+random.seed(3)
+
+
+def run_link_test(volts, temp, preset):
+    &quot;&quot;&quot;Fake DUT: returns errors per run. The preset only hurts when hot.&quot;&quot;&quot;
+    errors = 5 + 2 * volts + 6 * temp + 5 * preset + 5 * temp * preset
+    return max(0, errors + random.gauss(0, 1))
+
+
+runs = list(itertools.product([-1, 1], repeat=3)) * 2   # 2^3 design, 2 replicates
+random.shuffle(runs)                                    # random order beats drift
+data = [(v, t, p, run_link_test(v, t, p)) for v, t, p in runs]
+
+
+def effect(sign):
+    hi = [r[3] for r in data if sign(r) &gt; 0]
+    lo = [r[3] for r in data if sign(r) &lt; 0]
+    return st.mean(hi) - st.mean(lo)
+
+
+print(f&quot;voltage        {effect(lambda r: r[0]):6.1f}&quot;)
+print(f&quot;temperature    {effect(lambda r: r[1]):6.1f}&quot;)
+print(f&quot;preset         {effect(lambda r: r[2]):6.1f}&quot;)
+print(f&quot;temp x preset  {effect(lambda r: r[1] * r[2]):6.1f}&quot;)</code></pre>
+<p>Output when I ran it: voltage 2.6, temperature 10.8, preset 9.9, temp × preset 8.8. Error counts stop at zero, which makes the effects smaller than the model's coefficients suggest.</p>
+<ul class="task-list">
+<li><p><label><input type="checkbox" /><strong>Exercise 2: write a bring-up plan</strong> (1 hour)</label></p>
+<ol type="1">
+<li>Take the block diagram from any public development-board manual.</li>
+<li>List every rail, clock and reset, in order.</li>
+<li>For each step write: measurement, pass range, next action if it fails.</li>
+<li>Mark the point where software can first help you.</li>
+</ol></li>
+<li><p><label><input type="checkbox" /><strong>Exercise 3: rebuild a real debug story</strong> (30 minutes)</label></p>
+<ol type="1">
+<li>Pick a real failure you worked on, or one from a public write-up.</li>
+<li>Write the symptom, three hypotheses, and the measurement that killed each wrong one.</li>
+<li>Leave out anything confidential to the employer. Generic block names are enough.</li>
+</ol></li>
+</ul>
+<h2 id="8-interview-questions">8. Interview questions</h2>
+<h3 id="theory">Theory</h3>
+<p><strong>1. What do you check before applying power for the first time?</strong>
+Rail-to-ground resistance, part placement, supply limits and sequence, and strap settings. Then power up with low current limits and compare current with the expected idle value.</p>
+<p><strong>2. Why assert reset asynchronously and release it synchronously?</strong>
+Assertion must work with no clock. Release near a clock edge can break recovery or removal timing and cause metastability, so it passes through a synchronizer in each clock domain.</p>
+<p><strong>3. Setup versus hold: how do you tell them apart on silicon?</strong>
+Slow the clock. A setup failure goes away because the data has more time. A hold failure stays, because it is a race on the same edge. Voltage and temperature sweeps add evidence.</p>
+<p><strong>4. Why can't you debug silicon like simulation?</strong>
+You see few internal signals, they were chosen before tape-out, and a failure may take hours to appear. So you add checkers, use trace and scan dumps, and try to move the failure to emulation, where everything is visible.</p>
+<p><strong>5. What is the difference between a sighting and a bug?</strong>
+A sighting is a repeatable failure. It becomes a bug once it is confirmed, with a team and a debug plan. Test errors and setup problems are filtered out on the way.</p>
+<p><strong>6. When do you use DOE instead of one factor at a time?</strong>
+When factors may interact, or when runs are expensive and must answer several questions. For one obvious suspect, a simple sweep is quicker.</p>
+<p><strong>7. What does an unusual shmoo shape tell you?</strong>
+A normal one passes at high voltage and low frequency. A vertical wall means a voltage-only limit. A hole inside the passing area suggests a resonance, a race or a test problem. A ceiling that voltage doesn't move suggests an interface or clock limit.</p>
+<p><strong>8. How do you write a validation plan for a new block?</strong>
+Start from requirements and changes since the last chip. Rank by risk, choose a test type for each risk, set conditions and pass criteria before running, and map every requirement to a test. Finish with sign-off rules, including who can waive a failure.</p>
+<h3 id="scenario">Scenario</h3>
+<p><strong>9. The chip boots 97 times out of 100. What do you do?</strong>
+Automate the boot loop and log rails, reset, temperature and the last boot stage. Check that all failures stop at the same place. Compare good and bad captures, then sweep the likeliest factor to raise the failure rate. A higher rate makes each later experiment faster.</p>
+<p><strong>10. A test fails on silicon but passes in emulation. Why?</strong>
+Emulation has no analog behaviour, runs slower, and uses models for PHYs and memory. Suspects are timing, power, clock crossings, uninitialized state, and model differences. Capture the silicon conditions, replay the same stimulus, and then vary relative clock timing on the emulator.</p>
+<p><strong>11. Ten parts, one fails. Is it the part or the design?</strong>
+Swap the part to a known-good board and a good part to the suspect board. If it follows the part, sweep V/F/T on it. If it passes with small extra voltage, the design may be marginal and more parts will fail at corners, so test more units before calling it a defect.</p>
+<p><strong>12. Firmware says hardware, hardware says firmware. How do you settle it?</strong>
+Find one observation that both sides accept, such as the register write on a trace next to the block's response. Reduce the case to a minimal register sequence. If that fails without the firmware stack, it is hardware or its specification.</p>
+<p><strong>13. The system hangs only during heavy matrix workloads.</strong>
+Separate power from logic. Hold activity constant and raise voltage: if it improves, look at droop. Lower the frequency too. If neither changes it, suspect deadlock, and dump the queue and credit state through JTAG.</p>
+<p><strong>14. Release is in two days and you have a workaround but no root cause.</strong>
+State what is known, how much testing supports the workaround, its performance cost, and what could still go wrong. Recommend a choice with conditions, such as shipping with the workaround while the root-cause work keeps an owner and a date.</p>
+<p><strong>15. Your fix passed 100 runs. Is the bug gone?</strong>
+It depends on the original rate. At 10%, 100 clean runs is strong evidence. At 0.5%, you would see 100 clean runs about 61% of the time even without a fix, so run about 600 or raise the failure rate first.</p>
+<p><strong>16. A failure happens once in 200 boots. How do you make it reproducible, and when do you call design?</strong>
+Automate the loop on several boards at once, and sweep ramp rate, reset delay, voltage and temperature to find what raises the rate. Call design once you have a stage where it stops and one condition that changes the rate. Tell them earlier if it blocks other teams.</p>
+<p><strong>17. You have half the time the plan needs. What do you cut?</strong>
+Cut by risk, not evenly. Keep new and changed features and anything that software can't work around. Drop repeated conditions on unchanged blocks. List what was cut and the risk, and have the owner accept it in writing.</p>
+<p><strong>18. The chip draws current but shows no sign of life. Walk through your first hour.</strong></p>
+<ol type="1">
+<li><strong>Is it safe?</strong> Compare the current with the expected value and check for hot spots. Power off if it's far too high.</li>
+<li><strong>Rails:</strong> measure each one at the chip, plus the order in which they came up.</li>
+<li><strong>Clock:</strong> right frequency and level at the input pin.</li>
+<li><strong>Reset and straps:</strong> is reset really released, and are the boot-mode pins correct?</li>
+<li><strong>JTAG:</strong> read the ID code. If it answers, the pins, power and test logic work, so read the PLL lock and boot status next. If it doesn't, check the adapter and cable on a known-good board.</li>
+<li><strong>Compare:</strong> try a second chip and a second board. That tells you whether to suspect the part, the board or the design.</li>
+</ol>
+<p>The current itself is a clue. Steady low current suggests that clocks aren't running. Current that rises and then stops suggests that boot started and got stuck. Say what you'd send the team at the end of the hour: what works, the last good step and the next test.</p>
+<p><strong>19. A resume line claims 20% fewer escapes. How would you show how that was measured, and against what baseline?</strong>
+Answer in this order: <strong>definition, baseline, change, what else moved, your part.</strong> Say what counted as an escape and which later stage found it, the period and count before, and the same after. Then name the coverage you added and anything else that changed, such as a more mature stepping.</p>
+<p>Expect the follow-up "how many bugs is that?" Small counts make percentages jumpy: going from 5 to 4 is already 20%. If you don't have the exact count, say where the figure came from and don't guess.</p>
+<h2 id="9-self-check-quiz">9. Self-check quiz</h2>
+<ol type="1">
+<li>What must be stable before reset is released?</li>
+<li>JTAG IDCODE reads correctly. Name two things that proves.</li>
+<li>A failure doesn't change with frequency. Which timing problem fits?</li>
+<li>How many runs are in a 2⁴ design with two replicates?</li>
+<li>Why randomize run order?</li>
+<li>What is a pre-sighting?</li>
+<li>Zero failures in 300 runs: what failure rate can you claim at 95%?</li>
+<li>Why does droop appear when a workload starts?</li>
+<li>What should you swap first when only one station fails?</li>
+<li>What four things close a bug properly?</li>
+</ol>
+<details>
+<summary>Answers</summary>
+
+<ol type="1">
+<li>The power rails and the clock.</li>
+<li>The debug path works, and the chip has at least basic power on that logic.</li>
+<li>A hold violation. A logic bug also fits.</li>
+<li><ol start="32" type="1">
+<li></li>
+</ol></li>
+<li>So slow drift isn't mistaken for a factor's effect.</li>
+<li>A failure seen once and not yet repeatable.</li>
+<li>Below about 1% (3/300).</li>
+<li>Current jumps faster than the regulator and capacitors can respond.</li>
+<li>Station parts: cable, probe, supply, software version.</li>
+<li>Mechanism, proof, fix, and a test that would have caught it.</li>
+</ol>
+</details>
+
+<h2 id="10-resources">10. Resources</h2>
+<ul>
+<li><a href="https://www.cise.ufl.edu/research/cad/Publications/dt17.pdf">Post-silicon validation in the SoC era: a tutorial survey</a> (free PDF, University of Florida). Best single read for this topic. The title is from memory; the content was checked.</li>
+<li><a href="https://link.springer.com/978-3-319-98115-4">Post-Silicon Validation and Debug</a>, Mishra and Farahmandi, Springer. Paid book.</li>
+<li><a href="https://itl.nist.gov/div898/handbook/pri/pri.htm">NIST Engineering Statistics Handbook, chapter 5</a>. Free, covers DOE.</li>
+<li><a href="https://research.ibm.com/publications/debugging-post-silicon-fails-in-the-ibm-power8-bring-up-lab">IBM POWER8 bring-up lab paper</a>. Real debug from a CPU lab. Found by search, not read in full.</li>
+<li><a href="https://research.google/pubs/pub50337/">Cores that don't count</a>, Google, 2021. Useful before a Google interview.</li>
+</ul>
+<p><em>Statements without a link are standard engineering knowledge that I did not check against a source. Checked Dec 25, 2026.</em></p>
+<p class="next"><a href="../index.html#guides">All study guides</a><a href="../technical-interview-questions.html">Practice questions</a></p>
+</main></body>
+</html>

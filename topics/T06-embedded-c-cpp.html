@@ -1,0 +1,881 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>T06 ��� C/C++ embedded &amp; bare-metal</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body><main>
+<p class="home"><a href="../index.html">All study pages</a></p>
+<h1 id="t06--cc-embedded--bare-metal">T06 — C/C++ embedded &amp; bare-metal</h1>
+<blockquote>
+<p><strong>Covers:</strong> Registers, MMIO, interrupts, drivers, HALs, bootloaders, RTOS, toolchains, Makefiles, assembly</p>
+</blockquote>
+<hr />
+<h2 id="1-cheat-sheet">1. Cheat sheet</h2>
+<blockquote>
+<p><strong>About 5 hours in all, so spread it over two weeks, or skip 3.7 and 3.8 at first.</strong> First sitting: sections 1 to 3. Second: exercises 1 and 2 and the theory questions. Third: exercise 3 and the scenarios.</p>
+</blockquote>
+<ol type="1">
+<li><strong>A register is an address with side effects.</strong> Reading or writing it makes hardware do something.</li>
+<li><strong><code>volatile</code></strong> forces the compiler to do every read and write. It does <strong>not</strong> make code atomic or order it between cores.</li>
+<li><strong>Read-modify-write</strong> changes one field and keeps the others. It is wrong for write-1-to-clear bits.</li>
+<li><strong>Writes can be posted:</strong> the CPU moves on before the device sees them. Read back to be sure they arrived.</li>
+<li><strong>Interrupt handlers:</strong> clear the cause, save the minimum, leave. Do the rest later.</li>
+<li><strong>Boot order:</strong> stack pointer, reset handler, copy <code>.data</code>, clear <code>.bss</code>, call <code>main()</code>.</li>
+<li><strong>A HAL</strong> hides registers behind functions, so one test can run on emulation, FPGA and silicon.</li>
+<li><strong>Every polling loop needs a timeout.</strong> A dead chip should give an error, not a hang.</li>
+<li><strong>DMA and caches:</strong> clean before the device reads, invalidate before the CPU reads.</li>
+<li><strong>Works in debug, fails when optimised:</strong> suspect missing <code>volatile</code> first, then timing.</li>
+</ol>
+<h2 id="2-why-it-matters">2. Why it matters</h2>
+<p><strong>9 of 21 jobs name C or C++, and 8 require it:</strong> #2, 3, 6, 10, 12, 16, 20 and 21, with #18 preferring it. Some accept Python instead, such as Intel #3.</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>What the posting asks</th>
+<th>Jobs</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Embedded firmware</td>
+<td>Broadcom #12, Etched #16, Qualcomm #20, Annapurna #21; preferred at Google #5 and Meta #6</td>
+</tr>
+<tr class="even">
+<td>Device drivers</td>
+<td>Broadcom #12, Etched #16, Annapurna #21; preferred at Meta #6</td>
+</tr>
+<tr class="odd">
+<td>Bootloaders, HALs, registers, interrupts, bare-metal or RTOS</td>
+<td>Etched #16</td>
+</tr>
+<tr class="even">
+<td>Assembly, compilers and Makefiles</td>
+<td>Qualcomm #20</td>
+</tr>
+<tr class="odd">
+<td>GDB or Lauterbach</td>
+<td>Broadcom #12 (firmware debuggers), Etched #16 (preferred)</td>
+</tr>
+</tbody>
+</table></div>
+<p>(Counted from short summaries of <a href="../index.html#jobs">the 21 jobs</a>.)</p>
+<p>For the high-speed lab roles, sections 3.1 to 3.4 are enough. For Etched #16 or Qualcomm #20, study all of it.</p>
+<h2 id="3-core-concepts">3. Core concepts</h2>
+<h3 id="30-the-basics-in-plain-words">3.0 The basics in plain words</h3>
+<ul>
+<li><strong>Embedded</strong> code runs on a chip inside a product. <strong>Bare-metal</strong> means there is no operating system: your code starts first and never returns.</li>
+<li><strong>Firmware</strong> is that code once it is stored on the device.</li>
+<li><strong>A register</strong> is a named 32- or 64-bit slot in a hardware block. Software controls the block by writing it and learns its state by reading it.</li>
+<li><strong>A pointer</strong> is a variable that holds an address. Point it at a register's address and you can control hardware from C.</li>
+<li><strong>An interrupt</strong> is hardware tapping the CPU on the shoulder. The alternative is <strong>polling</strong>: asking again and again.</li>
+<li><strong>A cross-compiler</strong> runs on your PC and makes code for another processor.</li>
+</ul>
+<h3 id="31-memory-mapped-registers">3.1 Memory-mapped registers</h3>
+<pre><code> CPU ──write 0x40004000──&gt; bus ──&gt; UART DATA register ──&gt; a character leaves the pin
+                            └────&gt; RAM (an ordinary address just stores the value)</code></pre>
+<pre class="c"><code>#define REG(addr) (*(volatile uint32_t *)(addr))
+REG(0x40004008u) = 1u;          /* enable the transmitter */</code></pre>
+<p>Read it from the inside out: take a number, treat it as a pointer to a volatile 32-bit value, then access what it points to.</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Access type</th>
+<th>Behaviour</th>
+<th>Trap</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>RW</td>
+<td>Reads back what you wrote</td>
+<td>Reserved bits may need to keep their value</td>
+</tr>
+<tr class="even">
+<td>RO</td>
+<td>Write is ignored</td>
+<td></td>
+</tr>
+<tr class="odd">
+<td>W1C</td>
+<td>Write 1 to clear a bit</td>
+<td><code>reg |= bit</code> clears every pending bit</td>
+</tr>
+<tr class="even">
+<td>RC</td>
+<td>Reading clears it</td>
+<td>A debugger's memory window can destroy the evidence</td>
+</tr>
+<tr class="odd">
+<td>WO</td>
+<td>Read returns nothing useful</td>
+<td>Read-modify-write writes garbage</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="32-what-volatile-does-and-doesnt-do">3.2 What <code>volatile</code> does and doesn't do</h3>
+<p>The compiler may assume that ordinary memory changes only when the program changes it. So it can read once, keep the value and loop on it forever. I compiled this for a Cortex-M3:</p>
+<pre class="c"><code>#include &lt;stdint.h&gt;
+
+void wait_plain(uint32_t *status)
+{
+    while ((*status &amp; 1u) == 0) { }
+}
+
+void wait_volatile(volatile uint32_t *status)
+{
+    while ((*status &amp; 1u) == 0) { }
+}</code></pre>
+<p>At <code>-O2</code>, GCC 13.2 made the plain version read the register <strong>once</strong> and then branch to itself forever:</p>
+<pre><code>wait_plain:                      wait_volatile:
+   ldr   r3, [r0, #0]               ldr   r3, [r0, #0]     &lt;- read again each time
+   lsls  r3, r3, #31                lsls  r3, r3, #31
+   bmi.n done                       bpl.n wait_volatile
+   b.n   (itself)                   bx    lr</code></pre>
+<p>At <code>-O0</code> both versions read every time, so the bug is invisible in a debug build.</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Problem</th>
+<th>Does <code>volatile</code> fix it?</th>
+<th>What does</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Compiler removes or caches an access</td>
+<td>Yes</td>
+<td></td>
+</tr>
+<tr class="even">
+<td>CPU or bus reorders accesses</td>
+<td>No</td>
+<td>Memory barrier, or device-type memory</td>
+</tr>
+<tr class="odd">
+<td>Two cores update one variable</td>
+<td>No</td>
+<td>Atomics or a lock</td>
+</tr>
+<tr class="even">
+<td>Interrupt lands in the middle of <code>x++</code></td>
+<td>No</td>
+<td>Briefly disable the interrupt, or use atomics</td>
+</tr>
+</tbody>
+</table></div>
+<p>Linux drivers use <code>readl()</code> and <code>writel()</code> rather than raw volatile pointers. The kernel's guide says that direct pointer access to I/O memory is frowned upon and doesn't work on every architecture (<a href="https://docs.kernel.org/process/volatile-considered-harmful.html">kernel docs</a>).</p>
+<h3 id="33-posted-writes-and-ordering">3.3 Posted writes and ordering</h3>
+<p>A write can sit in a buffer on its way to the device. If you write "start reset", wait 10 µs and write "end reset", the first write may arrive late and the pulse becomes too short. A read from the same device can't finish until the earlier writes arrive, so <strong>read back to flush</strong>. The kernel's own example adds a dummy <code>readl()</code> for this (<a href="https://docs.kernel.org/driver-api/io_ordering.html">kernel docs</a>).</p>
+<pre class="c"><code>writel(1, regs + RESET);
+(void)readl(regs + RESET);      /* now the write has arrived */
+udelay(10);                     /* so the delay starts at the right time */</code></pre>
+<h3 id="34-interrupts">3.4 Interrupts</h3>
+<ol type="1">
+<li>Hardware sets a pending bit and signals the CPU.</li>
+<li>The CPU saves some registers and jumps to an address from the <strong>vector table</strong>.</li>
+<li>Your handler reads the cause, clears it at the device, saves the data and returns.</li>
+<li>Slow work happens later in a task or the main loop.</li>
+</ol>
+<p>FreeRTOS documentation gives the same advice: keep handlers as short as possible and defer the rest to a task (<a href="https://freertos.gitbook.io/mastering-the-freertos-tm-real-time-kernel/mastering.ch07">FreeRTOS book</a>).</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Mistake</th>
+<th>Symptom</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Cause not cleared</td>
+<td>Handler runs forever, main code never moves</td>
+</tr>
+<tr class="even">
+<td>Cleared with <code>|=</code> on a W1C register</td>
+<td>Other events vanish</td>
+</tr>
+<tr class="odd">
+<td>Cleared too late</td>
+<td>A second event is lost</td>
+</tr>
+<tr class="even">
+<td>Shared variable not <code>volatile</code></td>
+<td>Main loop never sees the change</td>
+</tr>
+<tr class="odd">
+<td>Shared variable wider than one access</td>
+<td>Half-old, half-new values</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="35-boot-from-reset-to-main">3.5 Boot, from reset to <code>main()</code></h3>
+<p>On a Cortex-M, the first word of the vector table is the starting stack pointer and the second is the address of the reset handler (<a href="https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/decoding-the-startup-file-for-arm-cortex-m4">Arm</a>). The reset handler must then:</p>
+<ol type="1">
+<li>Copy <code>.data</code> (variables with a starting value) from flash to RAM.</li>
+<li>Fill <code>.bss</code> (variables that start at zero) with zeros.</li>
+<li>Set up clocks and memory if needed, then call <code>main()</code>.</li>
+</ol>
+<p>A larger SoC does this in stages, because each stage can only use what the last one set up:</p>
+<pre><code> boot ROM ──&gt; first-stage loader ──&gt; second-stage loader ──&gt; OS or validation firmware
+ (in silicon,   (small, in SRAM,       (big, in DRAM)
+  can&#39;t change)  trains DRAM)</code></pre>
+<p>A chip usually checks a signature before running each stage. That is <strong>secure boot</strong>.</p>
+<h3 id="36-hal-and-drivers">3.6 HAL and drivers</h3>
+<pre class="c"><code>/* The test only knows these names. */
+int  dma_copy(uint64_t dst, uint64_t src, uint32_t bytes);
+int  hal_wait_bit(volatile uint32_t *reg, uint32_t mask, uint32_t timeout_us);</code></pre>
+<ul>
+<li><strong>Test</strong> says what to do. <strong>Driver</strong> knows the block's steps. <strong>HAL</strong> knows how to touch hardware on this platform.</li>
+<li>On an emulator, a second of chip time can take hours. So timeouts and delays belong in the HAL, scaled by platform.</li>
+<li>Return error codes and log the register values that led to them.</li>
+<li>A <strong>Linux driver</strong> adds: ID table, <code>probe()</code>, mapping the BAR, DMA setup, interrupt handler, device file, and clean removal. See <a href="T07-linux-for-validation.html">T07</a>.</li>
+</ul>
+<h3 id="37-rtos-basics">3.7 RTOS basics</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Idea</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Task</td>
+<td>A function with its own stack and priority</td>
+</tr>
+<tr class="even">
+<td>Scheduler</td>
+<td>Always runs the highest-priority task that is ready</td>
+</tr>
+<tr class="odd">
+<td>Queue</td>
+<td>Safe way to pass data between tasks or from an interrupt</td>
+</tr>
+<tr class="even">
+<td>Semaphore</td>
+<td>Signals that something happened</td>
+</tr>
+<tr class="odd">
+<td>Mutex</td>
+<td>Protects shared data, held by one task at a time</td>
+</tr>
+<tr class="even">
+<td>Priority inversion</td>
+<td>A low task holds a lock that a high task needs, and a middle task runs instead</td>
+</tr>
+<tr class="odd">
+<td>Priority inheritance</td>
+<td>The low task is raised for a moment so that it can finish</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Bare-metal or RTOS?</strong> A loop is simpler and more repeatable, which suits short validation tests. Use an RTOS when several things must happen at once with deadlines.</p>
+<h3 id="38-toolchain-and-a-little-assembly">3.8 Toolchain and a little assembly</h3>
+<pre><code> main.c ─preprocess/compile─&gt; main.s ─assemble─&gt; main.o ─link (link.ld)─&gt; fw.elf ─objcopy─&gt; fw.bin</code></pre>
+<ul>
+<li><strong>Linker script:</strong> says where code and data go in memory. The <strong>map file</strong> shows where they ended up.</li>
+<li><strong>ELF</strong> keeps symbols for the debugger. <strong>BIN</strong> is raw bytes for flash.</li>
+<li><strong>Makefile:</strong> <code>target: inputs</code>, then the command. It rebuilds only what changed. Missing header dependencies cause stale builds.</li>
+</ul>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Arm instruction</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>ldr r3, [r0]</code> / <code>str r3, [r0]</code></td>
+<td>Read / write memory</td>
+</tr>
+<tr class="even">
+<td><code>b</code>, <code>bl</code>, <code>bx lr</code></td>
+<td>Branch, call, return</td>
+</tr>
+<tr class="odd">
+<td><code>cmp</code> then <code>beq</code> / <code>bne</code></td>
+<td>Compare, then branch if equal / not equal</td>
+</tr>
+<tr class="even">
+<td><code>dmb</code></td>
+<td>Memory accesses before it are seen before those after it</td>
+</tr>
+<tr class="odd">
+<td><code>dsb</code></td>
+<td>Wait until earlier accesses have finished</td>
+</tr>
+<tr class="even">
+<td><code>isb</code></td>
+<td>Refetch instructions, for example after changing system settings</td>
+</tr>
+</tbody>
+</table></div>
+<p>Why a CPU validation team wants assembly: to control exactly which instructions run, in what order and alignment. A compiler may remove or reorder the very case you want to test.</p>
+<h2 id="4-how-a-validation-engineer-uses-it">4. How a validation engineer uses it</h2>
+<ul>
+<li><strong>Before silicon:</strong> write test firmware and run it on emulation, so it is ready on day one.</li>
+<li><strong>Bring-up:</strong> a tiny image that prints one character, then tests each block.</li>
+<li><strong>Debug:</strong> cut a failing software stack down to ten register accesses.</li>
+<li><strong>Characterization:</strong> move a tight loop from the host to the chip, so that the PC and cable don't limit speed.</li>
+</ul>
+<p><strong>Scenario: DMA test fails once in 10,000 copies (illustrative)</strong></p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Step</th>
+<th>Do</th>
+<th>Finding</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>1</td>
+<td>Save source, destination and expected data on a failure</td>
+<td>64 bytes are wrong, always aligned to 64</td>
+</tr>
+<tr class="even">
+<td>2</td>
+<td>Recognise the size</td>
+<td>One cache line</td>
+</tr>
+<tr class="odd">
+<td>3</td>
+<td>Read the destination again without the cache</td>
+<td>Data is correct in memory</td>
+</tr>
+<tr class="even">
+<td>4</td>
+<td>So the CPU read an old cached copy</td>
+<td>The driver invalidated the cache <strong>before</strong> the DMA only</td>
+</tr>
+<tr class="odd">
+<td>5</td>
+<td>A speculative read refilled the line during the DMA</td>
+<td>Explains why it is rare</td>
+</tr>
+<tr class="even">
+<td>6</td>
+<td>Invalidate again after the DMA completes</td>
+<td>0 failures in 1,000,000 copies</td>
+</tr>
+</tbody>
+</table></div>
+<p>The chip was fine. The size and alignment of bad data were the best clue.</p>
+<h2 id="5-common-failures--how-theyre-debugged">5. Common failures &amp; how they're debugged</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Symptom</th>
+<th>Likely cause</th>
+<th>First checks</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Works at <code>-O0</code>, fails at <code>-O2</code></td>
+<td>Missing <code>volatile</code>, undefined behaviour, timing</td>
+<td>Disassembly of that function, compiler warnings, sanitizers on a host build</td>
+</tr>
+<tr class="even">
+<td>Nothing after reset</td>
+<td>Wrong stack pointer or vector table, clock not set</td>
+<td>Debugger: program counter, first two words</td>
+</tr>
+<tr class="odd">
+<td>Hard fault</td>
+<td>Bad pointer, misaligned access, block has no clock</td>
+<td>Fault status and address registers, saved program counter</td>
+</tr>
+<tr class="even">
+<td>Register write has no effect</td>
+<td>Clock off, block in reset, locked, wrong address, write still posted</td>
+<td>Read back, then check clock and reset</td>
+</tr>
+<tr class="odd">
+<td>Register reads all ones or all zeros</td>
+<td>Block unpowered or held in reset</td>
+<td>Try a fixed ID register</td>
+</tr>
+<tr class="even">
+<td>Random corruption</td>
+<td>Stack overflow, buffer overrun, DMA to a freed buffer</td>
+<td>Fill the stack with a pattern, watchpoint on the address</td>
+</tr>
+<tr class="odd">
+<td>Works with the debugger, fails alone</td>
+<td>Timing, or debugger set something up</td>
+<td>Add a pin toggle instead of a breakpoint</td>
+</tr>
+<tr class="even">
+<td>Global variable has a wrong start value</td>
+<td><code>.data</code> not copied or <code>.bss</code> not cleared</td>
+<td>Startup code and linker script</td>
+</tr>
+<tr class="odd">
+<td>Interrupt fires once only</td>
+<td>Not cleared or not re-enabled</td>
+<td>Pending and enable registers</td>
+</tr>
+<tr class="even">
+<td>Test hangs</td>
+<td>Polling loop with no timeout</td>
+<td>Halt and see where the program counter is</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>GDB in one minute:</strong> <code>target remote :1234</code>, <code>break main</code>, <code>continue</code>, <code>backtrace</code>, <code>info registers</code>, <code>x/4wx 0x40004000</code>, <code>watch variable</code>. Lauterbach TRACE32 does the same kind of work through a hardware probe, and can add trace.</p>
+<h2 id="6-key-terms-glossary">6. Key terms glossary</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Term</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>MMIO</td>
+<td>Memory-mapped I/O: registers at memory addresses</td>
+</tr>
+<tr class="even">
+<td><code>volatile</code></td>
+<td>Tells the compiler not to skip or cache accesses</td>
+</tr>
+<tr class="odd">
+<td>W1C</td>
+<td>Write 1 to clear</td>
+</tr>
+<tr class="even">
+<td>RMW</td>
+<td>Read-modify-write</td>
+</tr>
+<tr class="odd">
+<td>Posted write</td>
+<td>Write that finishes for the CPU before it reaches the device</td>
+</tr>
+<tr class="even">
+<td>Memory barrier</td>
+<td>Instruction that forces an order on memory accesses</td>
+</tr>
+<tr class="odd">
+<td>Atomic</td>
+<td>Happens completely or not at all, as seen by others</td>
+</tr>
+<tr class="even">
+<td>ISR</td>
+<td>Interrupt service routine</td>
+</tr>
+<tr class="odd">
+<td>Vector table</td>
+<td>List of handler addresses</td>
+</tr>
+<tr class="even">
+<td>Latency</td>
+<td>Time from an event to the response</td>
+</tr>
+<tr class="odd">
+<td>Bare-metal</td>
+<td>Running with no operating system</td>
+</tr>
+<tr class="even">
+<td>RTOS</td>
+<td>Small OS with predictable timing</td>
+</tr>
+<tr class="odd">
+<td>HAL</td>
+<td>Hardware abstraction layer</td>
+</tr>
+<tr class="even">
+<td>BSP</td>
+<td>Board support package: start-up and board settings</td>
+</tr>
+<tr class="odd">
+<td>Bootloader</td>
+<td>Code that prepares the chip and loads the next stage</td>
+</tr>
+<tr class="even">
+<td>Linker script</td>
+<td>Places code and data in memory</td>
+</tr>
+<tr class="odd">
+<td><code>.text</code> / <code>.data</code> / <code>.bss</code></td>
+<td>Code / variables with a value / variables that start at zero</td>
+</tr>
+<tr class="even">
+<td>ELF</td>
+<td>File with code, addresses and debug symbols</td>
+</tr>
+<tr class="odd">
+<td>Endianness</td>
+<td>Order of bytes within a word</td>
+</tr>
+<tr class="even">
+<td>Alignment</td>
+<td>Address is a multiple of the data size</td>
+</tr>
+<tr class="odd">
+<td>Watchdog</td>
+<td>Timer that resets the chip if software stops responding</td>
+</tr>
+<tr class="even">
+<td>Semihosting</td>
+<td>Target uses the debugger to print or read files</td>
+</tr>
+<tr class="odd">
+<td>Undefined behaviour</td>
+<td>Code the C standard gives no meaning to; anything may happen</td>
+</tr>
+<tr class="even">
+<td>Cache line</td>
+<td>Smallest block a cache moves, often 64 bytes</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="7-hands-on-practice">7. Hands-on practice</h2>
+<p>I ran all of this on Ubuntu 24.04 with GCC 13.3 for the PC, Arm GCC 13.2 and QEMU 8.2.2. No board is needed.</p>
+<p>Setup: <code>sudo apt install gcc make qemu-system-arm gcc-arm-none-eabi gdb-multiarch</code></p>
+<ul class="task-list">
+<li><p><label><input type="checkbox" /><strong>Exercise 1: see <code>volatile</code> matter</strong> (20 minutes)</label></p>
+<ol type="1">
+<li>Save the code from section 3.2 as <code>poll.c</code>.</li>
+<li><code>arm-none-eabi-gcc -mcpu=cortex-m3 -mthumb -O2 -c poll.c &amp;&amp; arm-none-eabi-objdump -d poll.o</code></li>
+<li>Find the branch that jumps to itself. Repeat with <code>-O0</code> and see that it is gone.</li>
+</ol></li>
+<li><p><label><input type="checkbox" /><strong>Exercise 2: register fields and the W1C trap</strong> (30 minutes)</label></p>
+<ol type="1">
+<li>Save as <code>regs.c</code>, then <code>gcc -Wall -Wextra -O2 regs.c -o regs &amp;&amp; ./regs</code>.</li>
+<li>Explain why <code>mask &amp; -mask</code> finds the lowest set bit.</li>
+<li>Add a function that waits for a bit with a timeout, and test both outcomes.</li>
+</ol></li>
+</ul>
+<pre class="c"><code>#include &lt;assert.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+
+/* A field is described by its mask. The shift comes from the mask&#39;s lowest set bit. */
+#define SPEED_MASK  0x000000F0u
+#define IRQ_DONE    (1u &lt;&lt; 0)
+#define IRQ_ERROR   (1u &lt;&lt; 3)
+
+static uint32_t field_get(uint32_t reg, uint32_t mask)
+{
+    return (reg &amp; mask) / (mask &amp; -mask);
+}
+
+static uint32_t field_set(uint32_t reg, uint32_t mask, uint32_t value)
+{
+    uint32_t lsb = mask &amp; -mask;
+    assert(value &lt;= mask / lsb);             /* value must fit in the field */
+    return (reg &amp; ~mask) | (value * lsb);
+}
+
+/* Model of a write-1-to-clear status register, as the hardware would behave. */
+static uint32_t w1c_after_write(uint32_t reg, uint32_t written)
+{
+    return reg &amp; ~written;
+}
+
+int main(void)
+{
+    uint32_t ctrl = 0xABCD0035u;
+    assert(field_get(ctrl, SPEED_MASK) == 3);
+    assert(field_set(ctrl, SPEED_MASK, 5) == 0xABCD0055u);
+    assert(field_get(0xF0000000u, 0xF0000000u) == 0xF);
+
+    uint32_t status = IRQ_DONE | IRQ_ERROR;  /* two events are pending */
+
+    /* Wrong: read-modify-write sends both ones back, so ERROR is lost too. */
+    assert(w1c_after_write(status, status | IRQ_DONE) == 0);
+
+    /* Right: write only the bit you handled. */
+    assert(w1c_after_write(status, IRQ_DONE) == IRQ_ERROR);
+
+    puts(&quot;all register checks passed&quot;);
+    return 0;
+}</code></pre>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 3: bare-metal firmware on a simulated Cortex-M3</strong> (90 minutes)</label>
+<ol type="1">
+<li>Save the three files in one folder and run <code>make run</code>. QEMU's <a href="https://qemu.readthedocs.io/en/master/system/arm/mps2.html"><code>mps2-an385</code></a> board models a Cortex-M3. Stop it with Ctrl+C.</li>
+<li>Expected output:</li>
+</ol></li>
+</ul>
+<pre><code>boot ok, CPUID=410FC231 .data ok .bss ok
+tick
+tick
+tick
+PASS</code></pre>
+<ol start="3" type="1">
+<li>Break it on purpose: remove the <code>.data</code> copy loop, and see the message change.</li>
+<li>Debug it: <code>make debug</code> in one terminal. In another, <code>gdb-multiarch fw.elf</code>, then <code>target remote :1234</code>, <code>x/2wx 0</code>, <code>break systick_handler</code>, <code>continue</code>, <code>backtrace</code>.</li>
+<li>Match the two words at address 0 with the stack pointer and the reset handler. The second is odd because the lowest bit marks Thumb code.</li>
+</ol>
+<p><code>main.c</code>:</p>
+<pre class="c"><code>#include &lt;stdint.h&gt;
+
+#define REG(addr) (*(volatile uint32_t *)(addr))
+
+#define UART_DATA   REG(0x40004000u)
+#define UART_STATE  REG(0x40004004u)         /* bit 0: transmit buffer full */
+#define UART_CTRL   REG(0x40004008u)         /* bit 0: transmit enable */
+#define UART_BAUD   REG(0x40004010u)
+
+#define SYST_CTRL   REG(0xE000E010u)
+#define SYST_LOAD   REG(0xE000E014u)
+#define SYST_VALUE  REG(0xE000E018u)
+#define CPUID       REG(0xE000ED00u)
+
+extern uint32_t _estack, _sidata, _sdata, _edata, _sbss, _ebss;
+
+static volatile uint32_t ticks;              /* in .bss: shared with the interrupt */
+static volatile uint32_t magic = 0x600DCAFEu; /* in .data: proves the copy worked */
+
+static void uart_putc(char c)
+{
+    while (UART_STATE &amp; 1u) { }
+    UART_DATA = (uint32_t)c;
+}
+
+static void uart_puts(const char *s)
+{
+    while (*s)
+        uart_putc(*s++);
+}
+
+static void uart_hex(uint32_t v)
+{
+    for (int shift = 28; shift &gt;= 0; shift -= 4)
+        uart_putc(&quot;0123456789ABCDEF&quot;[(v &gt;&gt; shift) &amp; 0xFu]);
+}
+
+void systick_handler(void)
+{
+    ticks = ticks + 1;
+}
+
+void fault_handler(void)
+{
+    uart_puts(&quot;FAULT\r\n&quot;);
+    while (1) { }
+}
+
+int main(void)
+{
+    UART_BAUD = 16;
+    UART_CTRL = 1;
+
+    uart_puts(&quot;boot ok, CPUID=&quot;);
+    uart_hex(CPUID);
+    uart_puts(magic == 0x600DCAFEu ? &quot; .data ok&quot; : &quot; .data BAD&quot;);
+    uart_puts(ticks == 0 ? &quot; .bss ok\r\n&quot; : &quot; .bss BAD\r\n&quot;);
+
+    SYST_LOAD  = 250000u - 1u;               /* 10 ms at 25 MHz */
+    SYST_VALUE = 0;
+    SYST_CTRL  = 7u;                         /* enable, interrupt on, core clock */
+
+    for (uint32_t n = 1; n &lt;= 3; n++) {
+        while (ticks &lt; n * 10u)
+            __asm__ volatile (&quot;wfi&quot;);        /* sleep until an interrupt */
+        uart_puts(&quot;tick\r\n&quot;);
+    }
+    uart_puts(&quot;PASS\r\n&quot;);
+    while (1)
+        __asm__ volatile (&quot;wfi&quot;);
+}
+
+void reset_handler(void)
+{
+    uint32_t *src = &amp;_sidata;
+    for (uint32_t *dst = &amp;_sdata; dst &lt; &amp;_edata; )
+        *dst++ = *src++;                     /* copy initial values to RAM */
+    for (uint32_t *dst = &amp;_sbss; dst &lt; &amp;_ebss; )
+        *dst++ = 0;                          /* clear zero-initialised data */
+    main();
+}
+
+/* First word: initial stack pointer. Second word: where to start. */
+__attribute__((section(&quot;.vectors&quot;), used))
+static const uintptr_t vectors[16] = {
+    [0]  = (uintptr_t)&amp;_estack,
+    [1]  = (uintptr_t)reset_handler,
+    [2]  = (uintptr_t)fault_handler,         /* NMI */
+    [3]  = (uintptr_t)fault_handler,         /* HardFault */
+    [15] = (uintptr_t)systick_handler,
+};</code></pre>
+<p><code>link.ld</code>:</p>
+<pre><code>MEMORY
+{
+    ROM (rx)  : ORIGIN = 0x00000000, LENGTH = 256K
+    RAM (rwx) : ORIGIN = 0x20000000, LENGTH = 64K
+}
+_estack = ORIGIN(RAM) + LENGTH(RAM);
+
+SECTIONS
+{
+    .text : { KEEP(*(.vectors)) *(.text*) *(.rodata*) . = ALIGN(4); } &gt; ROM
+    .data : { _sdata = .; *(.data*) . = ALIGN(4); _edata = .; } &gt; RAM AT &gt; ROM
+    _sidata = LOADADDR(.data);
+    .bss (NOLOAD) : { _sbss = .; *(.bss*) *(COMMON) . = ALIGN(4); _ebss = .; } &gt; RAM
+}</code></pre>
+<p><code>Makefile</code> (the indented lines must start with a tab):</p>
+<pre class="make"><code>CROSS  := arm-none-eabi-
+CFLAGS := -mcpu=cortex-m3 -mthumb -Os -g -Wall -Wextra -ffreestanding -MMD
+QEMU   := qemu-system-arm -M mps2-an385 -display none -monitor none -serial stdio
+
+fw.elf: main.o link.ld
+    $(CROSS)gcc -mcpu=cortex-m3 -mthumb -nostdlib -T link.ld -Wl,-Map=fw.map main.o -lgcc -o $@
+
+%.o: %.c
+    $(CROSS)gcc $(CFLAGS) -c $&lt; -o $@
+
+.PHONY: run debug clean
+run: fw.elf
+    $(QEMU) -kernel $&lt;
+
+debug: fw.elf
+    $(QEMU) -kernel $&lt; -S -gdb tcp::1234
+
+clean:
+    rm -f *.o *.d *.elf *.map
+
+-include main.d</code></pre>
+<h2 id="8-interview-questions">8. Interview questions</h2>
+<h3 id="theory">Theory</h3>
+<p><strong>1. What does <code>volatile</code> do, and what doesn't it do?</strong>
+It makes the compiler perform every access in the code, in order relative to other volatile accesses. It doesn't make an access atomic, and doesn't stop the CPU or bus from reordering. Use it for registers and for variables shared with an interrupt.</p>
+<p><strong>2. How do you set bits 7:4 of a register to 5 and keep the rest?</strong>
+Read, clear the field, OR in the new value, write: <code>r = (r &amp; ~0xF0u) | (5u &lt;&lt; 4)</code>. Then mention the traps: write-1-to-clear bits, reserved bits, and an interrupt that changes the same register in between.</p>
+<p><strong>3. Why are C bit-fields risky for registers?</strong>
+The order and packing of bits depends on the compiler, and changing one field makes a hidden read-modify-write of unknown width. Masks and shifts are portable and visible.</p>
+<p><strong>4. What happens before <code>main()</code>?</strong>
+The CPU loads the stack pointer and jumps to the reset handler, which copies <code>.data</code>, clears <code>.bss</code>, sets up clocks and memory, and in C++ runs global constructors. Then it calls <code>main()</code>.</p>
+<p><strong>5. What belongs in an interrupt handler?</strong>
+Read and clear the cause, take the data that would be lost, signal a task, return. No long loops, no blocking calls, no memory allocation. In FreeRTOS, only call functions whose names contain <code>FromISR</code> (<a href="https://freertos.gitbook.io/mastering-the-freertos-tm-real-time-kernel/mastering.ch07">source</a>).</p>
+<p><strong>6. Polling or interrupts for a validation test?</strong>
+Polling is simple and has the shortest reaction time for one event, but it uses the CPU. Interrupts scale to many events. Do both across the test plan, because the interrupt path is a feature that needs validation too.</p>
+<p><strong>7. What is the difference between a mutex and a semaphore?</strong>
+A mutex has an owner and protects data. A semaphore is a counter that signals events, and any task can give it. Use a mutex with priority inheritance for shared data, and never take one inside an interrupt.</p>
+<p><strong>8. What is a HAL, and why does it help before silicon?</strong>
+It separates what the test does from how this platform does it. The same test source runs on simulation, emulation, FPGA and silicon, so a different result points to the platform or the chip, and not to a rewritten test.</p>
+<p><strong>9. What is priority inversion?</strong>
+A high-priority task waits for a lock held by a low-priority task, while a middle-priority task keeps the low one from running. Priority inheritance raises the low task until it releases the lock. Also keep locked sections short.</p>
+<p><strong>10. When do you need a memory barrier?</strong>
+When another observer (a core, DMA engine or device) must see accesses in a certain order. The classic case: write the descriptor in memory, <strong>barrier</strong>, then write the "go" register. Without it, the device may fetch an old descriptor.</p>
+<h3 id="scenario">Scenario</h3>
+<p><strong>11. A register write has no effect in an optimised build but works in debug. Why?</strong></p>
+<ol type="1">
+<li><strong>Look at the disassembly first.</strong> Is the store there? If it is missing or merged with another, the pointer isn't <code>volatile</code>.</li>
+<li><strong>If the store is there, suspect time.</strong> Optimised code runs faster, so it may write before the block's clock, reset or PLL is ready. Test by adding a wait on the ready bit, not just a delay.</li>
+<li><strong>Then suspect order.</strong> The write may still be posted, or may pass another one. Read back, or add a barrier.</li>
+<li><strong>Prove the cause.</strong> If adding a print "fixes" it, that supports timing but doesn't prove it.</li>
+<li>Fix the cause and add a test that builds with the release settings.</li>
+</ol>
+<p><strong>12. Your firmware prints nothing on first silicon. It worked on emulation.</strong>
+Connect a debugger and read the program counter. If it never left reset, check power, clock and straps. If it runs, the UART path is suspect: the baud rate depends on a real clock that emulation may fake, and pin settings may differ. Toggle a pin as the first instruction, since it needs the least hardware. Then check anything that emulation skipped, such as PLL lock and memory training.</p>
+<p><strong>13. A test passes with caches off and fails with caches on.</strong>
+Suspect missing cache maintenance around DMA. Clean before the device reads, invalidate before the CPU reads what the device wrote. Check that buffers are aligned to a cache line and share no line with other data. If maintenance is correct, vary the timing: turning caches off also slows the code, so it can hide a race or a real coherency bug in hardware.</p>
+<p><strong>14. The chip hangs when you read one block's registers.</strong>
+The bus is probably waiting for a reply that never comes, because the block has no clock, no power or is still in reset. Check those three before the read. If they are right, find out why the bus has no timeout that turns this into an error. That missing timeout is worth reporting even when software caused the hang.</p>
+<p><strong>15. An interrupt is lost about once an hour.</strong>
+Count events at the source and in the handler, and compare. Read the handler for <code>|=</code> on a W1C status register, and for clearing after processing rather than before. Check edge or level triggering, and whether two events can merge into one. A handler should loop until the status reads empty. If the software is right, capture the interrupt line and the clear write together.</p>
+<p><strong>16. Reduce a failing driver to something the design team can use.</strong>
+Log every register access from the failing run. Replay the log from a small bare-metal program. If it still fails, remove accesses by halves until nothing more can go. Deliver the short sequence, the expected and actual values, the failure rate, and the conditions. The team can run that in simulation.</p>
+<p><strong>17. Live coding: a ring buffer between an interrupt and the main loop.</strong>
+One writer and one reader need no lock if each index has only one owner. Let the indexes run freely and mask them, so full and empty look different. This version passes its own checks, including counter wrap-around:</p>
+<pre class="c"><code>#include &lt;assert.h&gt;
+#include &lt;stdbool.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+
+#define RING_SIZE 8u                         /* must be a power of two */
+
+struct ring {
+    volatile uint32_t head;                  /* written only by the producer (ISR) */
+    volatile uint32_t tail;                  /* written only by the consumer */
+    volatile uint8_t  data[RING_SIZE];
+};
+
+static bool ring_put(struct ring *r, uint8_t byte)
+{
+    if (r-&gt;head - r-&gt;tail == RING_SIZE)
+        return false;                        /* full: caller counts the drop */
+    r-&gt;data[r-&gt;head &amp; (RING_SIZE - 1)] = byte;
+    r-&gt;head = r-&gt;head + 1;                   /* publish after the data is stored */
+    return true;
+}
+
+static bool ring_get(struct ring *r, uint8_t *byte)
+{
+    if (r-&gt;head == r-&gt;tail)
+        return false;                        /* empty */
+    *byte = r-&gt;data[r-&gt;tail &amp; (RING_SIZE - 1)];
+    r-&gt;tail = r-&gt;tail + 1;
+    return true;
+}
+
+int main(void)
+{
+    struct ring r = { .head = UINT32_MAX - 2, .tail = UINT32_MAX - 2 };  /* test wrap */
+    uint8_t b;
+
+    assert(!ring_get(&amp;r, &amp;b));
+    for (uint8_t i = 0; i &lt; RING_SIZE; i++)
+        assert(ring_put(&amp;r, i));
+    assert(!ring_put(&amp;r, 99));
+    for (uint8_t i = 0; i &lt; RING_SIZE; i++)
+        assert(ring_get(&amp;r, &amp;b) &amp;&amp; b == i);
+    assert(!ring_get(&amp;r, &amp;b));
+    puts(&quot;ring buffer checks passed&quot;);
+    return 0;
+}</code></pre>
+<p>Say the limits aloud: this is safe for one interrupt and one loop on a simple single core. Between two cores, or on a CPU that reorders memory, use C11 atomics with release on the write and acquire on the read. Never overwrite silently when full. Count the drops.</p>
+<p><strong>18. How strong is your C, and what have you written?</strong>
+Be exact about the level: reading firmware, changing test content, or writing it from nothing. Name the largest piece you wrote or changed, and what it ran on. If another language is stronger, say so, then offer the bare-metal exercise as evidence of learning.</p>
+<h2 id="9-self-check-quiz">9. Self-check quiz</h2>
+<ol type="1">
+<li>What does <code>status |= DONE</code> do to a write-1-to-clear register with three bits set?</li>
+<li>Does <code>volatile</code> make <code>count++</code> safe against an interrupt?</li>
+<li>What are the first two words of a Cortex-M vector table?</li>
+<li>Which section holds variables that start at zero?</li>
+<li>How do you make sure that a posted write has arrived?</li>
+<li>What do you check before reading a block's registers?</li>
+<li>Bad data is 64 bytes long and 64-byte aligned. What do you suspect?</li>
+<li>Which file decides where code goes in memory?</li>
+<li>Why does every polling loop need a timeout?</li>
+<li>What does priority inheritance fix?</li>
+</ol>
+<details>
+<summary>Answers</summary>
+
+<ol type="1">
+<li>It clears all three, because it writes back all the ones.</li>
+<li>No. It is still a read, an add and a write.</li>
+<li>The starting stack pointer and the reset handler's address.</li>
+<li><code>.bss</code>.</li>
+<li>Read a register from the same device.</li>
+<li>Its power, clock and reset.</li>
+<li>A cache line problem, often missing maintenance around DMA.</li>
+<li>The linker script. The map file shows the result.</li>
+<li>So a dead block gives an error instead of a hang.</li>
+<li>Priority inversion.</li>
+</ol>
+</details>
+
+<h2 id="10-resources">10. Resources</h2>
+<ul>
+<li><a href="https://docs.kernel.org/process/volatile-considered-harmful.html">Linux kernel: why <code>volatile</code> should not be used</a>. Free and short. Read it to understand the limits.</li>
+<li><a href="https://docs.kernel.org/driver-api/io_ordering.html">Linux kernel: ordering I/O writes</a>. Free, one page.</li>
+<li><a href="https://freertos.gitbook.io/mastering-the-freertos-tm-real-time-kernel/mastering.ch07">Mastering the FreeRTOS Kernel, interrupt chapter</a>. Free.</li>
+<li><a href="https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/decoding-the-startup-file-for-arm-cortex-m4">Arm: decoding a Cortex-M4 startup file</a>. Free.</li>
+<li><a href="https://qemu.readthedocs.io/en/master/system/arm/mps2.html">QEMU MPS2 boards</a>. Free. Describes the board in exercise 3.</li>
+<li><em>The C Programming Language</em>, Kernighan and Ritchie. Paid. From memory.</li>
+<li><em>Making Embedded Systems</em>, Elecia White. Paid. From memory; a friendly first book on this topic.</li>
+</ul>
+<p><em>Statements without a link are standard engineering knowledge that I did not check against a source. Checked Dec 25, 2026.</em></p>
+<p class="next"><a href="../index.html#guides">All study guides</a><a href="../technical-interview-questions.html">Practice questions</a></p>
+</main></body>
+</html>

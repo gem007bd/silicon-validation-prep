@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>T08 ��� Low-speed buses</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body><main>
+<p class="home"><a href="../index.html">All study pages</a></p>
+<h1 id="t08--low-speed-buses">T08 — Low-speed buses</h1>
+<blockquote>
+<p><strong>Covers:</strong> I2C, I3C, SPI, UART, JTAG, MDIO, SPMI</p>
+</blockquote>
+<hr />
+<h2 id="1-cheat-sheet">1. Cheat sheet</h2>
+<blockquote>
+<p><strong>About 3 hours in all.</strong> First sitting: sections 1 to 3.4 (I2C, SPI, UART, JTAG). Second: the rest and the scenario questions. I2C, SPI and JTAG come up most, so expect detailed questions on them.</p>
+</blockquote>
+<ol type="1">
+<li><strong>I2C:</strong> two open-drain wires with pull-ups, addresses, and an ACK after every byte. Speeds are 100 kHz, 400 kHz, 1 MHz and 3.4 MHz.</li>
+<li><strong>I2C edges rise through the pull-up.</strong> Rise time (30% to 70%) = 0.8473 × R × C. Too weak a pull-up or too much capacitance breaks fast modes first.</li>
+<li><strong>SPI:</strong> clock, data out, data in, chip select. Push-pull and fast, with no addresses and <strong>no ACK</strong>. A read from an absent device returns all ones or all zeros.</li>
+<li><strong>SPI modes:</strong> CPOL is the idle clock level, CPHA picks the sampling edge. Modes 0 and 3 both sample on the rising edge.</li>
+<li><strong>UART has no clock wire.</strong> Both ends must agree on baud rate to within about 2 to 3%.</li>
+<li><strong>JTAG:</strong> TCK, TMS, TDI, TDO and an optional TRST. TMS steers a 16-state machine, and <strong>five clocks with TMS high always reach reset</strong>.</li>
+<li><strong>IDCODE bit 0 is always 1.</strong> All ones usually means nothing is driving TDO. All zeros usually means TDO is stuck low or the chip is dead or held in reset.</li>
+<li><strong>I3C</strong> keeps two wires but adds push-pull at 12.5 MHz, dynamic addresses and interrupts on the bus.</li>
+<li><strong>MDIO</strong> configures Ethernet PHYs. Clause 22 reaches 32 registers per PHY, and Clause 45 reaches 65,536 per device.</li>
+<li><strong>SPMI</strong> connects a processor to its power-management chips: two wires, up to 4 masters and 16 slaves.</li>
+</ol>
+<h2 id="2-why-it-matters">2. Why it matters</h2>
+<p><strong>5 of 21 jobs</strong> name one of these buses: #1, 4, 13, 16 and 17.</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Bus</th>
+<th>Jobs (from <a href="../index.html#jobs">the 21 jobs</a>)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>I2C and SPI</td>
+<td>3 jobs each: NVIDIA #1, Infineon #13, Ayar Labs #17</td>
+</tr>
+<tr class="even">
+<td>JTAG</td>
+<td>3 jobs: Intel #4, Etched #16, Ayar Labs #17</td>
+</tr>
+<tr class="odd">
+<td>UART</td>
+<td>2 jobs: NVIDIA #1, Etched #16</td>
+</tr>
+<tr class="even">
+<td>I3C</td>
+<td>NVIDIA #1</td>
+</tr>
+<tr class="odd">
+<td>MDIO</td>
+<td>Infineon #13</td>
+</tr>
+<tr class="even">
+<td>SPMI</td>
+<td>Intel #4</td>
+</tr>
+</tbody>
+</table></div>
+<p>The count undersells the topic. These buses are how you reach everything else at bring-up: the regulator is on I2C or SPMI, the boot flash is on SPI, the first message comes over UART, and JTAG works when nothing else does.</p>
+<h2 id="3-core-concepts">3. Core concepts</h2>
+<h3 id="30-the-basics-in-plain-words">3.0 The basics in plain words</h3>
+<ul>
+<li><strong>A bus</strong> is a shared set of wires with rules about who talks when.</li>
+<li><strong>Synchronous</strong> buses send a clock wire. <strong>Asynchronous</strong> ones (UART) don't, so both ends must count time the same way.</li>
+<li><strong>Push-pull</strong> outputs drive both high and low, so edges are fast. Two drivers that disagree fight each other.</li>
+<li><strong>Open-drain</strong> outputs only pull low, and a resistor pulls the line back up. Many devices can share the wire safely, but the rising edge is slow.</li>
+<li><strong>Controller and target</strong> are the current names for what older documents call master and slave.</li>
+</ul>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Bus</th>
+<th>Wires</th>
+<th>Clock</th>
+<th>Typical speed</th>
+<th>Who is addressed</th>
+<th>Error check</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>I2C</td>
+<td>2</td>
+<td>Yes</td>
+<td>0.1 to 1 MHz</td>
+<td>7-bit address</td>
+<td>ACK bit</td>
+</tr>
+<tr class="even">
+<td>I3C</td>
+<td>2</td>
+<td>Yes</td>
+<td>12.5 MHz</td>
+<td>Dynamic 7-bit address</td>
+<td>Parity, some CRC</td>
+</tr>
+<tr class="odd">
+<td>SPI</td>
+<td>4 or more</td>
+<td>Yes</td>
+<td>10 to 100+ MHz</td>
+<td>Chip-select wire</td>
+<td>None</td>
+</tr>
+<tr class="even">
+<td>UART</td>
+<td>2</td>
+<td>No</td>
+<td>115,200 baud</td>
+<td>Point to point</td>
+<td>Optional parity</td>
+</tr>
+<tr class="odd">
+<td>JTAG</td>
+<td>4 or 5</td>
+<td>Yes</td>
+<td>1 to 50 MHz</td>
+<td>Position in the chain</td>
+<td>None in the protocol</td>
+</tr>
+<tr class="even">
+<td>MDIO</td>
+<td>2</td>
+<td>Yes</td>
+<td>2.5 MHz</td>
+<td>PHY address</td>
+<td>None</td>
+</tr>
+<tr class="odd">
+<td>SPMI</td>
+<td>2</td>
+<td>Yes</td>
+<td>Up to 26 MHz</td>
+<td>4-bit address</td>
+<td>Parity</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>Typical speeds for SPI, UART and JTAG are common practice, not limits from a standard.</em></p>
+<h3 id="31-i2c">3.1 I2C</h3>
+<pre><code> SDA ‾\__[ 7-bit address ][R/W][A]=[ data byte ][A]= ... ___/‾
+ SCL ‾‾‾\_/‾\_/‾\_ ...                                  _/‾‾‾
+      START                    ACK: receiver pulls SDA low    STOP</code></pre>
+<ul>
+<li><strong>START</strong> is SDA falling while SCL is high. <strong>STOP</strong> is SDA rising while SCL is high. At all other times SDA may change only while SCL is low.</li>
+<li><strong>ACK</strong> means the receiver pulled SDA low on the ninth clock. <strong>NACK</strong> means nobody did.</li>
+<li><strong>Repeated START</strong> changes direction without releasing the bus. Register reads use it: write the register number, repeated START, then read.</li>
+<li><strong>Clock stretching:</strong> a slow target may hold SCL low to make the controller wait. It is optional (<a href="https://www.NXP.com/docs/en/user-guide/UM10204.pdf">NXP</a>).</li>
+</ul>
+<p><strong>The numbers that matter</strong> (<a href="https://www.NXP.com/docs/en/user-guide/UM10204.pdf">NXP UM10204</a>):</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th></th>
+<th>Standard, 100 kHz</th>
+<th>Fast, 400 kHz</th>
+<th>Fast-mode Plus, 1 MHz</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Maximum rise time</td>
+<td>1,000 ns</td>
+<td>300 ns</td>
+<td>120 ns</td>
+</tr>
+<tr class="even">
+<td>Data setup, minimum</td>
+<td>250 ns</td>
+<td>100 ns</td>
+<td>50 ns</td>
+</tr>
+<tr class="odd">
+<td>Maximum time until data/ACK is valid</td>
+<td>3.45 µs</td>
+<td>0.9 µs</td>
+<td>0.45 µs</td>
+</tr>
+<tr class="even">
+<td>Maximum bus capacitance</td>
+<td>400 pF</td>
+<td>400 pF</td>
+<td>550 pF</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Choosing the pull-up</strong> (<a href="https://ti.com/lit/SLVA689">TI</a>):</p>
+<pre><code> R max = rise time / (0.8473 × C)         slower than this and edges are late
+ R min = (VDD − VOL max) / IOL            stronger than this and devices can&#39;t pull low</code></pre>
+<p>TI's example: 3.3 V, 200 pF, 400 kHz gives 967 Ω to 1.77 kΩ. The common habit of fitting 4.7 kΩ would fail there.</p>
+<p><strong>Relatives:</strong> SMBus and PMBus use the same wires with stricter rules, such as a clock-low timeout. PMBus is how you read voltage, current and temperature from many regulators.</p>
+<h3 id="32-spi">3.2 SPI</h3>
+<pre><code> CS   ‾‾\____________________________/‾‾
+ SCLK ____/‾\_/‾\_/‾\_ ... _/‾\_________     mode 0: idle low, sample on rising edge
+ MOSI ---&lt;b7 &gt;&lt;b6 &gt;&lt;b5 &gt; ... &lt;b0 &gt;------
+ MISO ---&lt;b7 &gt;&lt;b6 &gt;&lt;b5 &gt; ... &lt;b0 &gt;------     both directions at once</code></pre>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Mode</th>
+<th>CPOL</th>
+<th>CPHA</th>
+<th>Clock idles</th>
+<th>Sample on</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>Low</td>
+<td>Rising</td>
+</tr>
+<tr class="even">
+<td>1</td>
+<td>0</td>
+<td>1</td>
+<td>Low</td>
+<td>Falling</td>
+</tr>
+<tr class="odd">
+<td>2</td>
+<td>1</td>
+<td>0</td>
+<td>High</td>
+<td>Falling</td>
+</tr>
+<tr class="even">
+<td>3</td>
+<td>1</td>
+<td>1</td>
+<td>High</td>
+<td>Rising</td>
+</tr>
+</tbody>
+</table></div>
+<p>(<a href="https://www.analog.com/en/resources/analog-dialogue/articles/introduction-to-spi-interface.html">Analog Devices</a>)</p>
+<ul>
+<li><strong>One chip select per device</strong> is the usual wiring. If two are active at once, their outputs collide on MISO.</li>
+<li><strong>Dual and quad SPI</strong> use 2 or 4 data wires. Boot flash often does, for faster loading.</li>
+<li><strong>Reads fail before writes as you speed up.</strong> On a read, the clock travels to the device, the device responds, and the data travels back. That whole round trip has to fit in half a clock period. At 50 MHz, half a period is 10 ns.</li>
+</ul>
+<h3 id="33-uart">3.3 UART</h3>
+<pre><code> idle ‾‾‾\____/ b0 X b1 X b2 X b3 X b4 X b5 X b6 X b7 /‾‾‾‾‾ idle
+          start            data, LSB first             stop</code></pre>
+<p>The receiver starts timing at the falling edge of the start bit and samples the middle of each bit. Any clock difference adds up until the stop bit. Analog Devices works this out as a total mismatch of <strong>±3.3% on a clean link and ±2% on a poor one</strong>, for 8 data bits and 16× sampling (<a href="https://www.analog.com/en/resources/technical-articles/determining-clock-accuracy-requirements-for-uart-communications.html">ADI</a>). That budget covers both ends together.</p>
+<p><strong>8N1</strong> means 8 data bits, no parity, 1 stop bit, so 115,200 baud carries at most 11,520 bytes per second.</p>
+<h3 id="34-jtag">3.4 JTAG</h3>
+<p><strong>Five signals:</strong> TCK (clock), TMS (steers the state machine), TDI (data in), TDO (data out), and optional TRST (reset).</p>
+<pre><code> Test-Logic-Reset ─&gt; Run-Test/Idle ─&gt; Select-DR ─&gt; Capture-DR ─&gt; Shift-DR ─&gt; Exit ─&gt; Update-DR
+                                         │
+                                         └──────&gt; Select-IR ─&gt; Capture-IR ─&gt; Shift-IR ─&gt; Exit ─&gt; Update-IR</code></pre>
+<p><em>Simplification: the two Pause states and second Exit states are left out. The full machine has 16.</em></p>
+<ul>
+<li><strong>TMS is sampled on the rising edge of TCK,</strong> and five TCKs with TMS high reach Test-Logic-Reset from any state (<a href="https://docs.amd.com/r/en-US/ug860-spartan-ultrascale-config/TAP-Controller-and-Architecture">AMD</a>). TDO changes on the falling edge.</li>
+<li><strong>Capture, Shift, Update:</strong> load a value in parallel, move it along serially, then apply it. The IR path chooses <em>which</em> register, and the DR path moves the data.</li>
+<li><strong>Chain:</strong> devices connect TDO to TDI, with TCK and TMS shared. Everything shifts together, like one long shift register.</li>
+</ul>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Instruction</th>
+<th>Selects</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>BYPASS (all ones)</td>
+<td>A 1-bit register, to skip this device quickly</td>
+</tr>
+<tr class="even">
+<td>IDCODE</td>
+<td>The 32-bit identity register</td>
+</tr>
+<tr class="odd">
+<td>SAMPLE/PRELOAD</td>
+<td>Watch pins, or load values without disturbing them</td>
+</tr>
+<tr class="even">
+<td>EXTEST</td>
+<td>Drive and read the pins, to test board wiring</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>IDCODE layout</strong> (<a href="https://www.fpgarelated.com/glossary/idcode">field guide</a>):</p>
+<pre><code> 31      28 27                12 11              1  0
+ [ version ][   part number    ][ manufacturer   ][ 1 ]</code></pre>
+<p>After reset, a device that has an ID register selects it. A device without one selects BYPASS, which captures 0. So the first bit out tells you which kind it is. That is why bit 0 of an IDCODE is always 1.</p>
+<p><strong>How to find the chain length:</strong> shift in many ones as instructions, which puts every device in BYPASS. Then shift zeros through the data path to flush it, send a single 1, and count the clocks until it appears on TDO. That count is the number of devices.</p>
+<p><strong>Beyond board test:</strong> debuggers use the same port to halt processors and read memory, and testers use it to run built-in tests. Arm's SWD does the debug job with two wires.</p>
+<h3 id="35-i3c">3.5 I3C</h3>
+<p>I3C keeps I2C's two wires and fixes its main weaknesses.</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th></th>
+<th>I2C</th>
+<th>I3C</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Drive</td>
+<td>Open-drain always</td>
+<td><a href="https://en.wikipedia.org/wiki/I3C_(bus)">Push-pull whenever possible</a></td>
+</tr>
+<tr class="even">
+<td>Speed</td>
+<td>Up to 1 MHz in common use</td>
+<td>12.5 MHz, more in HDR modes</td>
+</tr>
+<tr class="odd">
+<td>Addresses</td>
+<td>Fixed by the part</td>
+<td><a href="https://docs.kernel.org/driver-api/i3c/protocol.html">Assigned at start-up</a> from a 48-bit ID</td>
+</tr>
+<tr class="even">
+<td>Interrupts</td>
+<td>Extra wire per device</td>
+<td>In-band, on the same two wires</td>
+</tr>
+<tr class="odd">
+<td>Clock stretching</td>
+<td>Allowed</td>
+<td>Not supported</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Mixed buses work, with conditions.</strong> I2C devices should have 50 ns spike filters, so they ignore the fast pulses. They must be listed in software, because they can't be discovered. A device that needs clock stretching can't share the bus.</p>
+<h3 id="36-mdio">3.6 MDIO</h3>
+<p>A MAC uses MDIO to configure and monitor Ethernet PHYs. MDC is the clock (2.5 MHz in the original standard, though newer parts go faster) and MDIO is the data (<a href="https://en.wikipedia.org/wiki/Management_Data_Input/Output">overview</a>).</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th></th>
+<th>Clause 22</th>
+<th>Clause 45</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Start bits</td>
+<td>01</td>
+<td><a href="https://intel.com/content/www/us/en/docs/programmable/683130/21-4/mdio-frame-format-clause-45.html">00</a></td>
+</tr>
+<tr class="even">
+<td>Reaches</td>
+<td>32 PHYs × 32 registers</td>
+<td>32 ports × 32 devices × 65,536 registers</td>
+</tr>
+<tr class="odd">
+<td>A read takes</td>
+<td>1 frame</td>
+<td>2 frames: set the address, then read</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>Turnaround:</strong> on a read, two bit times let the MAC release the wire and the PHY take over.</li>
+<li><strong>Classic trap:</strong> in Clause 22 register 1, the link-status bit latches low. After a drop, the first read reports the old failure and the second gives the current state. <strong>Read it twice.</strong></li>
+</ul>
+<h3 id="37-spmi">3.7 SPMI</h3>
+<p>SPMI links a processor to its power-management chips, so voltage can change quickly and in a known time. Facts from the <a href="https://www.mipi.org/hubfs/MIPI_SPM_Interface_Overview_r01.pdf">MIPI overview</a>:</p>
+<ul>
+<li>Two wires, SCLK and SDATA, up to <strong>4 masters and 16 slaves</strong>, with bus arbitration.</li>
+<li>32 kHz to 15 MHz (low speed) or to 26 MHz (high speed).</li>
+<li>Commands for reset, sleep, shutdown and wake-up, plus register reads and writes.</li>
+<li>Odd parity for error detection. Version 2.0 added ACK/NACK on some commands.</li>
+</ul>
+<p><strong>Why validation cares:</strong> if the chip asks for more voltage and the request is lost or late, the failure looks like a random logic error under load. Capture the bus and the rail on one time axis.</p>
+<h2 id="4-how-a-validation-engineer-uses-it">4. How a validation engineer uses it</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>At this point</th>
+<th>You use</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Rails come up</td>
+<td>I2C, PMBus or SPMI to read regulator status</td>
+</tr>
+<tr class="even">
+<td>First sign of life</td>
+<td>JTAG IDCODE</td>
+</tr>
+<tr class="odd">
+<td>Boot code loads</td>
+<td>SPI flash traffic on a logic analyzer</td>
+</tr>
+<tr class="even">
+<td>Boot messages</td>
+<td>UART</td>
+</tr>
+<tr class="odd">
+<td>Chip hangs</td>
+<td>JTAG to halt and read state</td>
+</tr>
+<tr class="even">
+<td>Characterization</td>
+<td>I2C or PMBus to step voltage and log temperature</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Scenario: a temperature sensor works at 100 kHz and gives NACKs at 400 kHz (illustrative)</strong></p>
+<p>The bus is 1.8 V with 4.7 kΩ pull-ups and about 100 pF.</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Step</th>
+<th>Do</th>
+<th>Finding</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>1</td>
+<td>Confirm the sensor supports 400 kHz and the address is the same</td>
+<td>Yes, both</td>
+</tr>
+<tr class="even">
+<td>2</td>
+<td>Scope SDA and SCL <strong>at the sensor</strong> with a low-capacitance probe</td>
+<td>Slow, curved rising edges</td>
+</tr>
+<tr class="odd">
+<td>3</td>
+<td>Measure rise time from 30% to 70%</td>
+<td>About 400 ns</td>
+</tr>
+<tr class="even">
+<td>4</td>
+<td>Compare with the limits</td>
+<td>Fine for 100 kHz (1,000 ns), too slow for 400 kHz (300 ns)</td>
+</tr>
+<tr class="odd">
+<td>5</td>
+<td>Calculate it: 0.8473 × 4.7 kΩ × 100 pF</td>
+<td>398 ns, which matches</td>
+</tr>
+<tr class="even">
+<td>6</td>
+<td>Change to 2.2 kΩ</td>
+<td>186 ns by calculation; NACKs stop</td>
+</tr>
+<tr class="odd">
+<td>7</td>
+<td>Check the low level is still valid</td>
+<td>(1.8 − 0.36) V ÷ 2 mA = 720 Ω minimum, so 2.2 kΩ is safe</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Why this answer scores well:</strong> it predicts the number before changing the part, and it checks the other limit afterwards.</p>
+<h2 id="5-common-failures--how-theyre-debugged">5. Common failures &amp; how they're debugged</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Symptom</th>
+<th>Likely causes</th>
+<th>First checks</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>I2C: NACK on the address</td>
+<td>Wrong address (7-bit against 8-bit form), device off or in reset</td>
+<td>Power, reset, address straps, scan all addresses</td>
+</tr>
+<tr class="even">
+<td>I2C: works slowly, fails fast</td>
+<td>Rise time, too much capacitance, no support for clock stretching</td>
+<td>Rise time at the far device, pull-up value</td>
+</tr>
+<tr class="odd">
+<td>I2C: SDA stuck low</td>
+<td>A target was interrupted mid-byte</td>
+<td><a href="https://www.NXP.com/docs/en/user-guide/UM10204.pdf">Nine clock pulses</a>, then STOP, then a power cycle</td>
+</tr>
+<tr class="even">
+<td>I2C: low level sits too high</td>
+<td>Pull-up too strong, series resistor, level shifter</td>
+<td>Low voltage at each device</td>
+</tr>
+<tr class="odd">
+<td>SPI: all data shifted by one bit</td>
+<td>Wrong mode (CPHA)</td>
+<td>Compare clock edges with the datasheet</td>
+</tr>
+<tr class="even">
+<td>SPI: reads all ones or zeros</td>
+<td>Chip select, MISO not driven, device off</td>
+<td>CS at the device, read the ID register</td>
+</tr>
+<tr class="odd">
+<td>SPI: writes work, fast reads fail</td>
+<td>Round-trip delay</td>
+<td>Slow the clock, delay the sampling point</td>
+</tr>
+<tr class="even">
+<td>UART: garbage characters</td>
+<td>Baud rate, inverted polarity, wrong voltage level</td>
+<td>Measure the shortest pulse: 8.68 µs at 115,200</td>
+</tr>
+<tr class="odd">
+<td>UART: later bits wrong, early bits right</td>
+<td>Clock mismatch near the limit</td>
+<td>Measure baud on both sides</td>
+</tr>
+<tr class="even">
+<td>JTAG: all ones</td>
+<td>TDO not driven, cable, TRST held, no power</td>
+<td>See question 10</td>
+</tr>
+<tr class="odd">
+<td>JTAG: ID is shifted or changes</td>
+<td>Signal quality on TCK, wrong chain length</td>
+<td>Slow TCK, scope TCK at the last device</td>
+</tr>
+<tr class="even">
+<td>MDIO: always 0xFFFF</td>
+<td>Wrong PHY address or clause, PHY in reset</td>
+<td>Scan 32 addresses, check reset and MDC</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>A tool note:</strong> a logic analyzer shows clean ones and zeros, so it hides slow edges and bad levels. If the decode looks wrong, go back to the oscilloscope.</p>
+<h2 id="6-key-terms-glossary">6. Key terms glossary</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Term</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>ACK / NACK</td>
+<td>Receiver pulls the line low to accept, or leaves it high</td>
+</tr>
+<tr class="even">
+<td>Arbitration</td>
+<td>Rules for deciding who wins when two devices start together</td>
+</tr>
+<tr class="odd">
+<td>Baud</td>
+<td>Symbols per second</td>
+</tr>
+<tr class="even">
+<td>Boundary scan</td>
+<td>Testing board connections by driving and reading pins through JTAG</td>
+</tr>
+<tr class="odd">
+<td>BSDL</td>
+<td>File that describes a chip's JTAG registers</td>
+</tr>
+<tr class="even">
+<td>BYPASS</td>
+<td>1-bit JTAG register that skips a device</td>
+</tr>
+<tr class="odd">
+<td>CCC</td>
+<td>I3C common command code</td>
+</tr>
+<tr class="even">
+<td>Clause 22 / 45</td>
+<td>The original and extended MDIO formats</td>
+</tr>
+<tr class="odd">
+<td>Clock stretching</td>
+<td>A target holds SCL low to slow the controller</td>
+</tr>
+<tr class="even">
+<td>CPOL / CPHA</td>
+<td>SPI clock polarity and phase</td>
+</tr>
+<tr class="odd">
+<td>Daisy chain</td>
+<td>Devices wired output to input</td>
+</tr>
+<tr class="even">
+<td>IBI</td>
+<td>I3C in-band interrupt</td>
+</tr>
+<tr class="odd">
+<td>IDCODE</td>
+<td>32-bit JTAG identity register</td>
+</tr>
+<tr class="even">
+<td>Level shifter</td>
+<td>Circuit that joins buses at different voltages</td>
+</tr>
+<tr class="odd">
+<td>Open-drain</td>
+<td>Output that can only pull low</td>
+</tr>
+<tr class="even">
+<td>PMBus</td>
+<td>Power-management protocol on I2C wiring</td>
+</tr>
+<tr class="odd">
+<td>Pull-up</td>
+<td>Resistor that returns a line to high</td>
+</tr>
+<tr class="even">
+<td>Push-pull</td>
+<td>Output that drives both high and low</td>
+</tr>
+<tr class="odd">
+<td>Repeated START</td>
+<td>A new START with no STOP before it</td>
+</tr>
+<tr class="even">
+<td>SWD</td>
+<td>Arm's two-wire debug port</td>
+</tr>
+<tr class="odd">
+<td>TAP</td>
+<td>JTAG test access port and its state machine</td>
+</tr>
+<tr class="even">
+<td>Turnaround</td>
+<td>Gap in which a shared wire changes driver</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="7-hands-on-practice">7. Hands-on practice</h2>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 1: predict I2C edges</strong> (Python only, 20 minutes)</label>
+<ol type="1">
+<li>Save the code as <code>i2c_rise.py</code> and run it.</li>
+<li>Find the row that matches the scenario in section 4: 4.7 kΩ at 100 pF. It passes 100 kHz only.</li>
+<li>Double the capacitance, as if someone clipped on a long cable. Which pull-up still works at 400 kHz?</li>
+</ol></li>
+</ul>
+<pre class="python"><code>import math
+
+VDD, VOL, IOL = 1.8, 0.36, 2e-3        # VDD &lt;= 2 V: VOL max is 0.2 x VDD at 2 mA
+K = math.log((1 - 0.3) / (1 - 0.7))    # RC time from 30% to 70% of VDD
+MODES = {&quot;100 kHz&quot;: 1000e-9, &quot;400 kHz&quot;: 300e-9, &quot;1 MHz&quot;: 120e-9}   # max rise time
+
+rp_min = (VDD - VOL) / IOL
+print(f&quot;K = {K:.4f}, Rp min = {rp_min:.0f} ohm&quot;)
+for cb in (50e-12, 100e-12, 200e-12, 400e-12):
+    for rp in (1000, 2200, 4700, 10000):
+        tr = K * rp * cb
+        ok = [mode for mode, limit in MODES.items() if tr &lt;= limit]
+        print(f&quot;Cb {cb*1e12:4.0f} pF  Rp {rp:6d}  tr {tr*1e9:6.0f} ns  ok: {&#39;, &#39;.join(ok) or &#39;none&#39;}&quot;)</code></pre>
+<p>From the output when I ran it: at 100 pF, 4.7 kΩ gives 398 ns and 2.2 kΩ gives 186 ns. At 200 pF, only 1 kΩ still meets 400 kHz.</p>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 2: triage a JTAG ID</strong> (Python only, 20 minutes)</label>
+<ol type="1">
+<li>Save the code as <code>idcode.py</code> and run it. <code>0x4BA00477</code> is a widely seen Arm debug-port ID.</li>
+<li>Look at the last line. That word is the real ID shifted by one bit, yet bit 0 is still 1. So <strong>bit 0 is a quick check, not proof</strong>. Always compare the whole value with the datasheet.</li>
+</ol></li>
+</ul>
+<pre class="python"><code>def decode_idcode(word):
+    if word == 0xFFFFFFFF:
+        return &quot;all ones: TDO floating high, or nothing is driving the chain&quot;
+    if word == 0:
+        return &quot;all zeros: TDO stuck low, no power, or TAP held in reset&quot;
+    if not word &amp; 1:
+        return &quot;bit 0 is 0: device is in BYPASS, or the bits are misaligned&quot;
+    return (f&quot;version {word &gt;&gt; 28}, part 0x{(word &gt;&gt; 12) &amp; 0xFFFF:04X}, &quot;
+            f&quot;manufacturer 0x{(word &gt;&gt; 1) &amp; 0x7FF:03X}&quot;)
+
+
+for word in (0x4BA00477, 0xFFFFFFFF, 0x00000000, 0x4BA00477 &lt;&lt; 1 &amp; 0xFFFFFFFF, 0x4BA00477 &gt;&gt; 1):
+    print(f&quot;0x{word:08X}  {decode_idcode(word)}&quot;)</code></pre>
+<p>Output when I ran it:</p>
+<pre class="text"><code>0x4BA00477  version 4, part 0xBA00, manufacturer 0x23B
+0xFFFFFFFF  all ones: TDO floating high, or nothing is driving the chain
+0x00000000  all zeros: TDO stuck low, no power, or TAP held in reset
+0x974008EE  bit 0 is 0: device is in BYPASS, or the bits are misaligned
+0x25D0023B  version 2, part 0x5D00, manufacturer 0x11D</code></pre>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 3: see why baud error matters</strong> (Python only, 20 minutes)</label>
+<ol type="1">
+<li>Save the code as <code>uart_decode.py</code> and run it.</li>
+<li>It uses perfect edges and no sampling error, so ±4% still works and ±5.5% fails. Real links have less room, which is why the published limits are 2 to 3.3%.</li>
+<li>Change the frame to 7 data bits. Does the tolerance grow or shrink? Why?</li>
+</ol></li>
+</ul>
+<pre class="python"><code>def frame(byte):
+    &quot;&quot;&quot;8N1: start bit 0, eight data bits LSB first, stop bit 1.&quot;&quot;&quot;
+    return [0] + [(byte &gt;&gt; i) &amp; 1 for i in range(8)] + [1]
+
+
+def receive(bits, error):
+    &quot;&quot;&quot;Sample each bit centre with a receiver clock that is off by `error`.&quot;&quot;&quot;
+    got = []
+    for n in range(10):
+        t = (n + 0.5) * (1 + error)          # time in transmitter bit periods
+        got.append(bits[int(t)] if int(t) &lt; len(bits) else 1)
+    value = sum(bit &lt;&lt; i for i, bit in enumerate(got[1:9]))
+    return value, got[0] == 0 and got[9] == 1
+
+
+for error in (0, 0.02, 0.04, 0.055, 0.07, -0.04, -0.055, -0.07):
+    bad = 0
+    for byte in range(256):
+        # back-to-back frames: another start bit follows
+        value, framed = receive(frame(byte) + frame(0x55), error)
+        bad += value != byte or not framed
+    print(f&quot;clock error {error:+6.1%}: {bad:3d} of 256 bytes wrong&quot;)</code></pre>
+<ul class="task-list">
+<li><p><label><input type="checkbox" /><strong>Exercise 4: decode real captures without hardware</strong> (1 hour)</label></p>
+<ol type="1">
+<li>Install PulseView, the free viewer from the sigrok project. The <a href="https://sigrok.org/wiki/Getting_started_with_a_logic_analyzer">getting-started page</a> walks through I2C and UART decoding.</li>
+<li>Get the <a href="https://sigrok.org/wiki/Example_dumps">example captures</a> and open an I2C, an SPI and a UART file.</li>
+<li>Decode the first bytes by hand from the waveform, then add the decoder and compare.</li>
+<li>Set the wrong SPI mode or baud rate on purpose, and learn what the mistake looks like.</li>
+</ol>
+<p><em>I checked the pages for this exercise, but didn't run the tool.</em></p></li>
+</ul>
+<h2 id="8-interview-questions">8. Interview questions</h2>
+<h3 id="theory">Theory</h3>
+<p><strong>1. Why does I2C use open-drain outputs?</strong>
+So several devices can share a wire without fighting. Any device can pull low, and none drives high. That gives ACK, clock stretching and arbitration for free. The cost is a slow rising edge set by the pull-up and the capacitance.</p>
+<p><strong>2. How do you choose an I2C pull-up?</strong>
+The maximum comes from rise time: R = tr ÷ (0.8473 × C). The minimum comes from how much current a device can sink: (VDD − VOL) ÷ IOL. Pick a value between them, lower for speed and higher for power. If the range is empty, reduce capacitance or split the bus with a buffer.</p>
+<p><strong>3. I2C or SPI for a new sensor?</strong>
+I2C if pins are scarce, there are many devices and data is slow. SPI if you need speed or continuous data. SPI has no ACK, so I would add an ID check and a CRC if the device supports one.</p>
+<p><strong>4. Explain the four SPI modes.</strong>
+CPOL sets the idle level of the clock. CPHA chooses whether data is sampled on the first or second edge. Modes 0 and 3 sample on rising edges, and 1 and 2 on falling edges. A wrong CPHA usually shows as data shifted by one bit.</p>
+<p><strong>5. How does UART work without a clock, and how accurate must the clocks be?</strong>
+The receiver starts on the falling edge of the start bit and samples each bit centre by counting its own clock. The error builds up over about 9.5 bits. The total mismatch between both ends should stay within about 2 to 3%.</p>
+<p><strong>6. Walk through reading an IDCODE.</strong>
+Hold TMS high for five TCKs to reach Test-Logic-Reset, which selects IDCODE if the device has one. Move through Run-Test/Idle, Select-DR and Capture-DR to Shift-DR. Clock out 32 bits, LSB first, and raise TMS on the last bit. Check that bit 0 is 1, then compare the manufacturer, part and version.</p>
+<p><strong>7. What is boundary scan for?</strong>
+It tests board connections without probes. EXTEST drives a pin on one chip and reads the connected pin on another, so it finds opens and shorts under BGA packages. The chips' normal logic doesn't have to work.</p>
+<p><strong>8. What does I3C improve over I2C?</strong>
+Push-pull drive at 12.5 MHz, addresses assigned at start-up, and interrupts on the same two wires. It can share a bus with I2C devices that have spike filters and don't stretch the clock.</p>
+<h3 id="scenario">Scenario</h3>
+<p><strong>9. A sensor answers at 100 kHz and gives NACKs at 400 kHz. What do you measure?</strong>
+Rise time on SDA and SCL at the sensor, from 30% to 70%. The limit drops from 1,000 ns to 300 ns between those modes. Then the low level, setup time, and whether the device stretches the clock. If the edges are slow, I calculate R × C to confirm, fit a stronger pull-up within the current limit, and retest over temperature.</p>
+<p><strong>10. JTAG reads an IDCODE of all ones on first silicon. What next?</strong>
+All ones usually means that nothing drives TDO, so I am reading the pull-up. It says little about the chip yet.</p>
+<ol type="1">
+<li>Check the I/O rail for the JTAG pins and the adapter's reference voltage.</li>
+<li>Check TRST is released and any test-enable straps are right.</li>
+<li>Scope TCK, TMS and TDI <strong>at the chip</strong>, then TDO during Shift-DR, the only time it should be driven.</li>
+<li>Slow TCK to 1 MHz or less, and try the same cable on a known-good board.</li>
+<li>If inputs are good and TDO stays undriven, try a second part, then check the pinout and bonding with the package team.</li>
+</ol>
+<p>All zeros would point elsewhere: TDO shorted or driven low, or a TAP without power.</p>
+<p><strong>11. The chain has three devices and you see only two IDs.</strong>
+A device without an ID register gives a single 0 bit, so parse the stream bit by bit before assuming a fault. Then measure the chain length with BYPASS. If the length is also two, look for a bypass resistor, a missing part, or a device whose test port is disabled by a strap.</p>
+<p><strong>12. A firmware crash leaves the I2C bus dead until a power cycle.</strong>
+The controller probably reset in the middle of a read, while the target was driving a 0. The target still waits for clocks. Send up to nine clocks until SDA goes high, then a STOP. The permanent fix is to run that recovery at every start-up and use a timeout. Add a test that resets the controller at random points during traffic.</p>
+<p><strong>13. The boot flash works at 25 MHz and fails at 50 MHz.</strong>
+Check the round trip first: clock out, flash output delay, data back. Half a period falls from 20 ns to 10 ns. Then check that the controller's sampling delay is set, that the flash read command has enough dummy cycles for that speed, and the clock's signal quality. Reading a known pattern while sweeping the sampling delay shows the size of the window.</p>
+<p><strong>14. UART prints garbage on some boards only.</strong>
+If it is always garbage, measure a bit width: 8.68 µs is right for 115,200. Compare the board's oscillator with a good board. If it changes with temperature, suspect an internal oscillator near the limit. If the text turns bad at a certain point in boot, look at a clock switch in firmware that didn't update the baud divider.</p>
+<p><strong>15. The Ethernet link is up, but software reports it as down.</strong>
+Read MDIO register 1 twice. The link bit latches low, so one read can report an old event. If the second read shows the link up, fix the software and then ask why the link dropped earlier.</p>
+<p><strong>16. The chip fails only when it changes performance state. Where do these buses come in?</strong>
+Voltage changes travel over SPMI, I2C or a similar bus to the regulator. Capture the bus, the rail at the die and the clock change together. Check that the voltage rises before the frequency does, that commands are accepted, and that the regulator settles in the time firmware allows.</p>
+<p><strong>17. Tell me about a time you used JTAG, I2C or SPI in debug.</strong>
+Have one real case ready: symptom, what you captured, what it ruled out, and the fix. Leave out confidential details.</p>
+<h2 id="9-self-check-quiz">9. Self-check quiz</h2>
+<ol type="1">
+<li>What creates an I2C START?</li>
+<li>What is the maximum rise time at 400 kHz?</li>
+<li>Which SPI modes sample on the rising edge?</li>
+<li>How does SPI tell you that a device is missing?</li>
+<li>Which bit does UART send first?</li>
+<li>How many TCKs with TMS high guarantee a TAP reset?</li>
+<li>What is bit 0 of an IDCODE, and why?</li>
+<li>Name one I2C feature that I3C doesn't support.</li>
+<li>Why do you read the MDIO link-status bit twice?</li>
+<li>What does SPMI usually connect to?</li>
+</ol>
+<details>
+<summary>Answers</summary>
+
+<ol type="1">
+<li>SDA falls while SCL is high.</li>
+<li>300 ns.</li>
+<li>Modes 0 and 3.</li>
+<li>It doesn't. You read all ones or zeros, so check an ID register.</li>
+<li>The least significant bit, after the start bit.</li>
+<li>Five.</li>
+<li>Always 1, so it can be told apart from BYPASS, which captures 0.</li>
+<li>Clock stretching. (10-bit addresses also count.)</li>
+<li>It latches low, so the first read may show an old drop.</li>
+<li>Power-management chips.</li>
+</ol>
+</details>
+
+<h2 id="10-resources">10. Resources</h2>
+<ul>
+<li><a href="https://www.NXP.com/docs/en/user-guide/UM10204.pdf">NXP UM10204, the I2C specification</a> (free). Read the timing tables.</li>
+<li><a href="https://ti.com/lit/SLVA689">TI SLVA689, pull-up calculation</a> (free, short).</li>
+<li><a href="https://www.analog.com/en/resources/analog-dialogue/articles/introduction-to-spi-interface.html">Analog Devices, Introduction to SPI</a> (free).</li>
+<li><a href="https://www.allaboutcircuits.com/technical-articles/jtag-test-access-port-tap-state-machine/">All About Circuits, JTAG TAP state machine</a> (free). The page swaps the labels of the IR and DR paths, so check them against the AMD page above.</li>
+<li><a href="https://docs.kernel.org/driver-api/i3c/protocol.html">Linux kernel, I3C protocol</a> (free). It uses the older master and slave terms.</li>
+<li>IEEE 1149.1 is the JTAG standard. Paid.</li>
+</ul>
+<p><em>Statements without a link are standard engineering knowledge that I did not check against a source. Checked Dec 25, 2026.</em></p>
+<p class="next"><a href="../index.html#guides">All study guides</a><a href="../technical-interview-questions.html">Practice questions</a></p>
+</main></body>
+</html>

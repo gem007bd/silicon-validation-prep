@@ -1,0 +1,838 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>T15 ��� Production test &amp; reliability</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body><main>
+<p class="home"><a href="../index.html">All study pages</a></p>
+<h1 id="t15--production-test--reliability">T15 — Production test &amp; reliability</h1>
+<blockquote>
+<p><strong>Covers:</strong> DFT, scan, DFD, ATE, SLT, PVT characterization, shmoo, margining, RAS, DPPM, RMA/failure analysis</p>
+</blockquote>
+<hr />
+<h2 id="1-cheat-sheet">1. Cheat sheet</h2>
+<blockquote>
+<p><strong>About 4 to 5 hours in all.</strong> First sitting: sections 1 to 3.4 (faults, scan, test flow). Second: the rest of section 3 and section 4. Third: the questions and one exercise. If this is new ground, learn the vocabulary first.</p>
+</blockquote>
+<ol type="1">
+<li><strong>Three different questions.</strong> Verification: is the design right? Validation: does the real chip work in real use? <strong>Production test: was this copy built correctly?</strong></li>
+<li><strong>Scan</strong> turns flops into a shift register so that a tester can set and read internal state: shift in, capture, shift out.</li>
+<li><strong>Fault models stand in for defects.</strong> Stuck-at finds hard defects, transition finds slow ones, and cell-aware targets defects inside cells.</li>
+<li><strong>Coverage is not quality.</strong> At 70% yield, 99% fault coverage still predicts about 3,600 bad parts per million shipped (Williams-Brown model, section 3.4).</li>
+<li><strong>ATE is fast and precise. SLT is slow and realistic.</strong> SLT boots software and catches interactions that structural tests miss.</li>
+<li><strong>Characterization finds the limits, production test enforces them.</strong> The gap between the two is the guard band.</li>
+<li><strong>Read a shmoo by its shape.</strong> A slope is normal speed limiting. A wall, ceiling or hole needs an explanation.</li>
+<li><strong>HTOL:</strong> 3 lots of 77 parts, 1,000 hours at a junction temperature of at least 125 °C, zero failures (<a href="https://designers-guide.org/forum/Attachments/JESD47G.pdf">JESD47, revision G</a>).</li>
+<li><strong>RAS:</strong> detect, contain, correct, report. An error that is caught is far better than a silent one.</li>
+<li><strong>Test escapes are a live industry problem.</strong> A paper from Google and Stanford authors reports about 5,000 defective chips per million over a lifetime, against an expected 100 to 500 (<a href="https://arxiv.org/pdf/2508.01786">paper</a>).</li>
+</ol>
+<h2 id="2-why-it-matters">2. Why it matters</h2>
+<p><strong>11 of 21 jobs</strong> name at least one topic in this guide: #2, 3, 5, 6, 8, 9, 11, 17, 18, 19 and 20.</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Topic</th>
+<th>Jobs (from <a href="../index.html#jobs">the 21 jobs</a>)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Characterization</td>
+<td>8 jobs: #2, 5, 6, 9, 11, 17, 18, 19</td>
+</tr>
+<tr class="even">
+<td>DFT and scan</td>
+<td>4 jobs: #2, 8, 9, 19 (all preferred)</td>
+</tr>
+<tr class="odd">
+<td>ATE and tester vectors</td>
+<td>4 jobs: #8, 11, 19, 20</td>
+</tr>
+<tr class="even">
+<td>Qualification</td>
+<td>4 jobs: #2, 9, 11, 19</td>
+</tr>
+<tr class="odd">
+<td>PVT, margining, shmoo</td>
+<td>#11, 19, and probably #2</td>
+</tr>
+<tr class="even">
+<td>Design for debug</td>
+<td>#3, 19, 20</td>
+</tr>
+<tr class="odd">
+<td>RAS</td>
+<td>#2, 9, 19</td>
+</tr>
+<tr class="even">
+<td>Failure analysis and RMA</td>
+<td>#6, 11</td>
+</tr>
+<tr class="odd">
+<td>SLT</td>
+<td>#11 (required)</td>
+</tr>
+<tr class="even">
+<td>In-system test, fault models, DPPM</td>
+<td>#2 (preferred)</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Read this first for</strong> Google #11, NVIDIA #2 and TYLsemi #19. Google #11 requires ATE test program debug and SLT experience.</p>
+<h2 id="3-core-concepts">3. Core concepts</h2>
+<h3 id="30-the-basics-in-plain-words">3.0 The basics in plain words</h3>
+<ul>
+<li><strong>A design bug</strong> is in every chip. <strong>A manufacturing defect</strong> is in some chips: a broken wire, a short, a weak transistor. Production test hunts for defects.</li>
+<li><strong>Yield</strong> is the share of chips that work. <strong>An escape</strong> is a bad chip that passed every test and shipped.</li>
+<li><strong>Overkill</strong> is the opposite: a good chip thrown away by a test that is too strict.</li>
+<li><strong>DFT (design for test)</strong> is extra hardware whose only job is to make defects visible from outside.</li>
+<li><strong>ATE</strong> is the factory machine that applies patterns and measures pins. <strong>SLT</strong> puts the chip in something close to a real system and runs software.</li>
+<li><strong>Reliability</strong> asks a later question: the chip works today, but will it work in five years?</li>
+</ul>
+<p><em>Software analogy: ATE is a fast unit-test suite with deep hooks into the code. SLT is an end-to-end test in a staging environment. You need both, because each misses things the other finds.</em></p>
+<h3 id="31-the-test-flow">3.1 The test flow</h3>
+<pre><code> Wafer ──&gt; Wafer sort ──&gt; Assembly ──&gt; Final test ──&gt; Burn-in ──&gt; SLT ──&gt; Ship ──&gt; Field
+           (probe card)   (package)    (socket, ATE)  (some        (board,          (in-system
+            bad dies                                   products)    software)        test, RMA)
+            dropped</code></pre>
+<p><em>Simplification: order, temperatures and whether burn-in or SLT is used all vary by product.</em></p>
+<p><strong>Why test early?</strong> Each stage adds cost to a bad part. Multi-die packages make this severe: one bad HBM stack among eight can cost the whole package. For a 12-high stack, the number of test insertions ranges from 3 to 12 (<a href="https://semiengineering.com/hbm-shifts-testing-left-to-preserve-ai-chip-yield/">Semiconductor Engineering</a>). A die tested well enough to assemble with confidence is a <strong>known good die</strong>.</p>
+<h3 id="32-scan-how-a-tester-sees-inside">3.2 Scan: how a tester sees inside</h3>
+<p>Normally you can only reach flops through logic. In scan mode, every scan flop gets a second input, and the flops link into long chains.</p>
+<pre><code>            scan enable = 1 (shift)            scan enable = 0 (capture)
+ SI ──&gt;[F1]──&gt;[F2]──&gt;[F3]──&gt; ... ──&gt; SO        logic ──&gt;[F1]  logic ──&gt;[F2]  logic ──&gt;[F3]
+
+ 1. Shift in a known state     2. One or two functional clocks     3. Shift out, compare</code></pre>
+<ul>
+<li><strong>ATPG</strong> (automatic test pattern generation) software chooses the patterns.</li>
+<li><strong>Compression</strong> feeds many short internal chains from a few pins, which cuts test time. The price is harder diagnosis, because outputs are mixed together.</li>
+<li><strong>Two ways to launch an at-speed test.</strong> <em>Launch-off-capture:</em> two functional clock pulses. <em>Launch-off-shift:</em> the last shift creates the transition, so scan enable must switch at speed.</li>
+<li><strong>Scan is also a debug tool.</strong> Stop the clocks at a failure and shift out the state. That is a <strong>scan dump</strong>.</li>
+</ul>
+<h3 id="33-fault-models">3.3 Fault models</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Model</th>
+<th>Pretends that</th>
+<th>Good at finding</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Stuck-at</td>
+<td>A net is always 0 or always 1</td>
+<td>Hard opens and shorts</td>
+</tr>
+<tr class="even">
+<td>Transition</td>
+<td>A gate is too slow to rise or fall</td>
+<td>Resistive defects, weak transistors</td>
+</tr>
+<tr class="odd">
+<td>Path delay</td>
+<td>A whole path is too slow in total</td>
+<td>Spread-out small delays</td>
+</tr>
+<tr class="even">
+<td>Bridging</td>
+<td>Two nets are shorted</td>
+<td>Neighbouring-wire shorts</td>
+</tr>
+<tr class="odd">
+<td>Cell-aware</td>
+<td>A defect sits inside a library cell</td>
+<td>What the gate-level models miss</td>
+</tr>
+</tbody>
+</table></div>
+<p>To detect a stuck-at fault you must <strong>excite</strong> it (drive the opposite value) and <strong>propagate</strong> the wrong value to an output or a scan flop (<a href="https://www.electronicdesign.com/home/article/21200841/applying-advanced-fault-models">Electronic Design</a>). Stuck-at and transition models work at the cell boundary, while cell-aware patterns target the inside of the cell and use layout data (<a href="https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/beyond-traditional-atpg-a-test-methodology-targeting-in-cell-defects">Arm</a>).</p>
+<p><strong>Other built-in tests</strong></p>
+<ul>
+<li><strong>MBIST:</strong> a small engine writes and reads patterns through on-chip memories. With spare rows or columns, it can also repair them.</li>
+<li><strong>LBIST:</strong> the chip makes its own pseudo-random scan patterns and compresses the results into a signature. It needs no tester, so it can run in the field.</li>
+<li><strong>Boundary scan:</strong> tests board connections through JTAG. See <a href="T08-low-speed-buses.html">T08</a>.</li>
+</ul>
+<h3 id="34-coverage-yield-and-dppm">3.4 Coverage, yield and DPPM</h3>
+<p><strong>DPPM</strong> is defective parts per million shipped. The Williams-Brown model links it to yield Y and fault coverage T (<a href="https://ahegazy.github.io/vlsi-notes/testing/4-yield-defect-level-fault-coverage.html">worked notes</a>):</p>
+<pre><code> defect level = 1 − Y^(1 − T)</code></pre>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Yield</th>
+<th>95% coverage</th>
+<th>99%</th>
+<th>99.9%</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>90%</td>
+<td>5,254 DPPM</td>
+<td>1,053</td>
+<td>105</td>
+</tr>
+<tr class="even">
+<td>70%</td>
+<td>17,676 DPPM</td>
+<td>3,560</td>
+<td>357</td>
+</tr>
+<tr class="odd">
+<td>50%</td>
+<td>34,064 DPPM</td>
+<td>6,908</td>
+<td>693</td>
+</tr>
+</tbody>
+</table></div>
+<p>These are my calculations. <strong>Two lessons:</strong> the last 1% of coverage matters, and a low-yield product needs better tests to reach the same quality.</p>
+<p><em>Simplification: the model treats all faults as equal and independent. Real defects cluster and don't match the models exactly.</em></p>
+<h3 id="35-ate-and-slt">3.5 ATE and SLT</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th></th>
+<th>ATE</th>
+<th>SLT</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Applies</td>
+<td>Scan, MBIST, I/O and analog tests</td>
+<td>Boot, drivers, real workloads</td>
+</tr>
+<tr class="even">
+<td>Time per part</td>
+<td>Usually seconds</td>
+<td><a href="https://arxiv.org/pdf/2103.06656">Several minutes</a></td>
+</tr>
+<tr class="odd">
+<td>Strong at</td>
+<td>Precise limits, diagnosis, speed</td>
+<td>Interactions: clocks, power states, many cores at once</td>
+</tr>
+<tr class="even">
+<td>Weak at</td>
+<td>Real use conditions</td>
+<td>Coverage can't be measured, failures are hard to explain</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Why SLT finds what ATE misses</strong> (<a href="https://arxiv.org/pdf/2103.06656">survey</a>): fault models are incomplete, automatic patterns leave gaps at clock-domain and analog boundaries, and some faults need software-controlled power states or shared-resource contention.</p>
+<p><strong>ATE words worth knowing:</strong> the <em>load board</em> connects the chip to the tester, a <em>test program</em> is the ordered list of tests and limits, <em>binning</em> sorts parts by result, and <em>multi-site</em> tests several parts at once.</p>
+<p><strong>A vector that passes in simulation can fail on ATE</strong> because of tester timing, load-board noise, an unmodelled reset state, or a non-deterministic interface. A PCIe link that trains in a different number of cycles each time can't be checked with a fixed cycle-by-cycle pattern.</p>
+<h3 id="36-characterization-pvt-and-guard-bands">3.6 Characterization, PVT and guard bands</h3>
+<p><strong>Characterization</strong> measures how the chip behaves across its range, on enough parts to see the spread.</p>
+<ul>
+<li><strong>Process:</strong> parts from slow, typical and fast corners. <strong>Voltage</strong> and <strong>temperature:</strong> the specified range, plus some beyond it.</li>
+<li><strong>Record numbers, not just pass/fail.</strong> "Fails at 0.71 V" tells you the margin. "Pass at 0.75 V" doesn't.</li>
+<li><strong>Guard band:</strong> the test limit is set tighter than the specification, to cover measurement error, aging and conditions you can't test.</li>
+<li><strong>Cpk</strong> = distance from the mean to the nearest limit ÷ 3 standard deviations. At 1.33 the nearest limit is 4 sigma away.</li>
+</ul>
+<pre><code>             spec limit
+   guard band   │
+  test limit │&lt;─&gt;│
+ ────────────┼───┼──────&gt; Vmin
+   ship      │ ? │ reject        &quot;?&quot; = in spec, but too close to trust the measurement</code></pre>
+<p><strong>Measurement error is part of the answer.</strong> <em>Repeatability</em> is the same setup measuring the same part again. <em>Reproducibility</em> is a different tool or operator (<a href="https://www.electronicdesign.com/technologies/industrial/article/21208346/understanding-gauge-rr-in-a-semiconductor-context">Electronic Design</a>). If those are larger than the effect you report, you have measured your bench.</p>
+<h3 id="37-shmoo-and-margining">3.7 Shmoo and margining</h3>
+<p>A <strong>shmoo</strong> sweeps two conditions and marks pass or fail at each point. A 1997 HP Journal note names seven shapes: normal, curlback, ceiling, floor, wall, finger and breaking wave (<a href="https://www.mrynet.com/FTP/operatingsystems/DEC/www.hpl.hp.com/hpjournal/97aug/aug97a4a.pdf">HP Journal</a>). The causes below are common interpretations, not from that note.</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Shape (voltage across, frequency up)</th>
+<th>Think of</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Diagonal edge, faster at higher voltage</td>
+<td>Normal: setup-limited paths</td>
+</tr>
+<tr class="even">
+<td>Ceiling: frequency stops improving with voltage</td>
+<td>An interface, a clock limit, or wire delay</td>
+</tr>
+<tr class="odd">
+<td>Wall: fails past a voltage at any frequency</td>
+<td>Hold violation, coupling, or a memory read/write limit</td>
+</tr>
+<tr class="even">
+<td>Hole or finger inside the pass region</td>
+<td>Resonance, a PLL band change, or a race</td>
+</tr>
+<tr class="odd">
+<td>Ragged edge</td>
+<td>Noise, too short a test, or poor temperature control</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Margining</strong> is the same idea with one knob: move a voltage, clock phase or reference until it fails. PCIe lane margining does it to the receiver's sampling point.</p>
+<h3 id="38-reliability-and-qualification">3.8 Reliability and qualification</h3>
+<pre><code> Failure
+  rate   \                                       /
+          \  early life      useful life       / wear-out
+           \____________________________________/
+           defects           random            aging
+           burn-in, ELFR     FIT rate          HTOL, design rules</code></pre>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Aging mechanism</th>
+<th>In one line</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>BTI</td>
+<td>Threshold voltage shifts under gate stress, so paths slow down</td>
+</tr>
+<tr class="even">
+<td>HCI</td>
+<td>Energetic carriers damage the gate region during switching</td>
+</tr>
+<tr class="odd">
+<td>Electromigration</td>
+<td>Current slowly moves metal atoms until a wire opens or shorts</td>
+</tr>
+<tr class="even">
+<td>TDDB</td>
+<td>The gate oxide breaks down after long voltage stress</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Qualification</strong> shows that the design, process and package last. From <a href="https://designers-guide.org/forum/Attachments/JESD47G.pdf">JESD47G</a>:</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Test</th>
+<th>Condition</th>
+<th>Sample</th>
+<th>Pass</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>HTOL (operating life)</td>
+<td>Junction ≥ 125 °C, at or above maximum supply</td>
+<td>3 lots × 77</td>
+<td>1,000 h, 0 fails</td>
+</tr>
+<tr class="even">
+<td>HTSL (storage)</td>
+<td>≥ 150 °C, unpowered</td>
+<td>3 lots × 25</td>
+<td>1,000 h, 0 fails</td>
+</tr>
+<tr class="odd">
+<td>Temperature cycling</td>
+<td>For example −55 to +125 °C</td>
+<td>3 lots × 25</td>
+<td>700 cycles, 0 fails</td>
+</tr>
+<tr class="even">
+<td>Latch-up</td>
+<td>25 °C and maximum junction</td>
+<td>6 units</td>
+<td>0 fails</td>
+</tr>
+<tr class="odd">
+<td>ESD (HBM and CDM)</td>
+<td>25 °C</td>
+<td>3 units each</td>
+<td>Classified by level</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>Revision G is an older free copy. Newer revisions exist, so check the current one before quoting numbers at work.</em></p>
+<p><strong>From HTOL to FIT.</strong> FIT is failures per billion device-hours. Heat speeds up aging by an <strong>acceleration factor</strong>. Analog Devices uses 0.7 eV, which gives 77× from 125 °C to 55 °C, and the formula rate = χ² / (2 × units × hours × acceleration) (<a href="https://www.analog.com/en/support/quality-and-reliability/reliability/wafer-fabrication-data/details-of-reliability-calculations.html">ADI</a>).</p>
+<p>Worked example (my calculation): zero failures in 231 parts for 1,000 hours gives <strong>below 52 FIT at 60% confidence</strong>, or below 129 FIT at 90%. Zero failures never means zero FIT.</p>
+<h3 id="39-ras-living-with-errors">3.9 RAS: living with errors</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Step</th>
+<th>Examples</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Detect</td>
+<td>Parity, ECC, CRC, timeouts, checkers</td>
+</tr>
+<tr class="even">
+<td>Contain</td>
+<td>Mark data as poisoned, stop one process instead of the machine</td>
+</tr>
+<tr class="odd">
+<td>Correct</td>
+<td>SECDED ECC fixes one bit and detects two; link replay; retry</td>
+</tr>
+<tr class="even">
+<td>Report</td>
+<td>Error registers, logs, counters</td>
+</tr>
+<tr class="odd">
+<td>Repair</td>
+<td>Spare rows, spare lanes, retire a page</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>A real example, NVIDIA data center GPUs:</strong> every DRAM bank has spare rows. The hardware remaps a bad row to a spare, the change needs a GPU reset, and it lasts for the life of the GPU (<a href="https://docs.nvidia.com/deploy/a100-gpu-mem-error-mgmt/row-remapping.html">NVIDIA</a>). Xid 63 means the remap was recorded, 64 means recording failed, 94 is a contained error, and 95 is an uncontained one (<a href="https://docs.nvidia.com/deploy/pdf/a100-gpu-mem-error-mgmt.pdf">NVIDIA</a>).</p>
+<p><strong>Validate RAS by injecting errors.</strong> Check that each one is detected, logged with the right address and severity, contained, and recovered. An error path that has never been exercised should be assumed broken.</p>
+<p><strong>In-system test</strong> runs MBIST and LBIST in the finished product. NVIDIA's DRIVE platform does this at key-on (<a href="https://developer.nvidia.com/docs/drive/drive-os/7.0.3/public/drive-os-linux-sdk/core-concepts/IST.html">NVIDIA</a>).</p>
+<h3 id="310-rma-and-failure-analysis">3.10 RMA and failure analysis</h3>
+<pre><code> Return ──&gt; Verify ──&gt; Electrical ──&gt; Locate ──&gt; Physical ──&gt; Root cause ──&gt; Close the gap
+            on ATE,    signature      emission,   cut and     defect, design,  new test,
+            SLT, board  (V/F/T)       laser probe image       or misuse        screen or fix</code></pre>
+<p>Go from <strong>non-destructive to destructive</strong>, because you can only cut a part once. <strong>"No trouble found"</strong> is common and is a finding, not an answer. In the Google and Stanford paper, 36% of the analysed chips ended that way (<a href="https://arxiv.org/pdf/2508.01786">paper</a>).</p>
+<h3 id="311-design-for-debug">3.11 Design for debug</h3>
+<p>Hardware added so that people can see inside a working chip: trace buffers, trigger logic, clock stop and single-step, scan dump, performance counters, spare observation muxes, and voltage and temperature sensors. It must be chosen before tape-out, so <strong>validation engineers should ask for it during design</strong>, using the last chip's hardest bugs as the argument.</p>
+<h2 id="4-how-a-validation-engineer-uses-it">4. How a validation engineer uses it</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Stage</th>
+<th>What you do</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Before silicon</td>
+<td>Ask for debug hooks, review the test plan, agree on what ATE, SLT and the bench each cover</td>
+</tr>
+<tr class="even">
+<td>Bring-up</td>
+<td>Use ATE results to pick good parts; use scan dumps for hangs</td>
+</tr>
+<tr class="odd">
+<td>Characterization</td>
+<td>Shmoo across PVT, find the limiting tests, propose limits with guard bands</td>
+</tr>
+<tr class="even">
+<td>Ramp</td>
+<td>Correlate bench, ATE and SLT; turn bench failures into production screens</td>
+</tr>
+<tr class="odd">
+<td>Field</td>
+<td>Reproduce returns, find the test gap</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Scenario: SLT fails 0.8% of parts that passed ATE (illustrative)</strong></p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Step</th>
+<th>Do</th>
+<th>Finding</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>1</td>
+<td>Retest the failures on another SLT station</td>
+<td>80% fail again, so most are real and the rest need a station check</td>
+</tr>
+<tr class="even">
+<td>2</td>
+<td>Pareto by test, lot, wafer position, station</td>
+<td>One matrix workload; spread over lots; no station pattern</td>
+</tr>
+<tr class="odd">
+<td>3</td>
+<td>Shmoo failing and passing parts on the bench</td>
+<td>Failing parts have a minimum voltage 30 mV higher, only when hot</td>
+</tr>
+<tr class="even">
+<td>4</td>
+<td>Ask how ATE covers that block</td>
+<td>Transition patterns run at nominal voltage, cool</td>
+</tr>
+<tr class="odd">
+<td>5</td>
+<td>Run the same patterns hot and at low voltage</td>
+<td>ATE now catches 9 of 10 failing parts</td>
+</tr>
+<tr class="even">
+<td>6</td>
+<td>Run the new condition on 2,000 good parts</td>
+<td>0.1% overkill, 0.4 s more test time</td>
+</tr>
+<tr class="odd">
+<td>7</td>
+<td>Decide with product engineering</td>
+<td>Add the screen, keep the SLT workload for the rest</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>What makes this a strong story:</strong> it ends with a test change that has a measured catch rate, a measured overkill rate and a cost.</p>
+<h2 id="5-common-failures--how-theyre-debugged">5. Common failures &amp; how they're debugged</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Symptom</th>
+<th>Likely causes</th>
+<th>First checks</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Every scan chain fails</td>
+<td>Scan enable, test clock, power, load board</td>
+<td>Chain test with a simple 0011 pattern before any logic patterns</td>
+</tr>
+<tr class="even">
+<td>One chain fails with data one bit early</td>
+<td>Hold violation in the shift path</td>
+<td>Change shift voltage; slowing the clock won't help</td>
+</tr>
+<tr class="odd">
+<td>Patterns fail on ATE, pass in simulation</td>
+<td>Tester timing, IR drop during capture, X values</td>
+<td>Slow the clock, raise voltage, mask or trace the first failing cycle</td>
+</tr>
+<tr class="even">
+<td>Passes ATE, fails SLT</td>
+<td>Coverage gap, wrong ATE conditions, software</td>
+<td>V/F/T shmoo on both, compare the conditions</td>
+</tr>
+<tr class="odd">
+<td>Bench and ATE disagree on minimum voltage</td>
+<td>Voltage sensed at different points, temperature, test content</td>
+<td>Same part on both, sense at the die, check junction temperature</td>
+</tr>
+<tr class="even">
+<td>Yield drops on one site only</td>
+<td>Socket, probe card, calibration</td>
+<td>Swap sites with a golden part</td>
+</tr>
+<tr class="odd">
+<td>Yield drops on one lot</td>
+<td>Process shift</td>
+<td>Wafer map, process monitors, compare with the previous lot</td>
+</tr>
+<tr class="even">
+<td>Shmoo has a hole</td>
+<td>Resonance, PLL range, test problem</td>
+<td>Finer steps, second part, change the PLL setting</td>
+</tr>
+<tr class="odd">
+<td>Correctable errors climb in the field</td>
+<td>Weak memory cells, marginal link, aging</td>
+<td>Same address or spread? Temperature trend, error log over time</td>
+</tr>
+<tr class="even">
+<td>Return shows no fault</td>
+<td>Wrong conditions, system problem, intermittent defect</td>
+<td>Customer's software and conditions, longer run, V/F/T sweep</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="6-key-terms-glossary">6. Key terms glossary</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Term</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>ATE</td>
+<td>Automated test equipment: the factory tester</td>
+</tr>
+<tr class="even">
+<td>ATPG</td>
+<td>Software that generates scan patterns</td>
+</tr>
+<tr class="odd">
+<td>BIST</td>
+<td>Built-in self-test: MBIST for memory, LBIST for logic</td>
+</tr>
+<tr class="even">
+<td>Binning</td>
+<td>Sorting parts by speed, power or working units</td>
+</tr>
+<tr class="odd">
+<td>Burn-in</td>
+<td>Running parts hot and at high voltage to expose early failures</td>
+</tr>
+<tr class="even">
+<td>Cell-aware</td>
+<td>Fault model for defects inside library cells</td>
+</tr>
+<tr class="odd">
+<td>Cpk</td>
+<td>How many 3-sigma widths fit between the mean and the nearest limit</td>
+</tr>
+<tr class="even">
+<td>DFD / DFT</td>
+<td>Design for debug / design for test</td>
+</tr>
+<tr class="odd">
+<td>DPPM</td>
+<td>Defective parts per million shipped</td>
+</tr>
+<tr class="even">
+<td>ELFR</td>
+<td>Early-life failure rate</td>
+</tr>
+<tr class="odd">
+<td>Escape</td>
+<td>A bad part that passed every test</td>
+</tr>
+<tr class="even">
+<td>FIT</td>
+<td>Failures per billion device-hours</td>
+</tr>
+<tr class="odd">
+<td>Golden part</td>
+<td>A well-known part used to check a setup</td>
+</tr>
+<tr class="even">
+<td>Guard band</td>
+<td>Distance between the test limit and the specification</td>
+</tr>
+<tr class="odd">
+<td>HTOL</td>
+<td>High-temperature operating life test</td>
+</tr>
+<tr class="even">
+<td>Known good die</td>
+<td>A die tested well enough to put in a multi-die package</td>
+</tr>
+<tr class="odd">
+<td>Load board</td>
+<td>The board between the tester and the chip</td>
+</tr>
+<tr class="even">
+<td>Overkill</td>
+<td>Good parts rejected by a test</td>
+</tr>
+<tr class="odd">
+<td>PVT</td>
+<td>Process, voltage, temperature. In product schedules it can also mean production validation test</td>
+</tr>
+<tr class="even">
+<td>RAS</td>
+<td>Reliability, availability, serviceability</td>
+</tr>
+<tr class="odd">
+<td>RMA</td>
+<td>Return merchandise authorization: a returned part</td>
+</tr>
+<tr class="even">
+<td>SECDED</td>
+<td>ECC that corrects one bit and detects two</td>
+</tr>
+<tr class="odd">
+<td>Shmoo</td>
+<td>Pass/fail map over two swept conditions</td>
+</tr>
+<tr class="even">
+<td>SLT</td>
+<td>System-level test</td>
+</tr>
+<tr class="odd">
+<td>Vmin</td>
+<td>Lowest voltage at which a part passes at a given speed</td>
+</tr>
+<tr class="even">
+<td>Wafer sort</td>
+<td>Testing dies with probes before packaging</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="7-hands-on-practice">7. Hands-on practice</h2>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 1: be the pattern generator</strong> (Python only, 30 minutes)</label>
+<ol type="1">
+<li>Save the code as <code>scan.py</code> and run <code>python3 scan.py</code>. It injects every stuck-at fault into a tiny circuit and picks patterns until all are caught.</li>
+<li>By hand, choose a pattern that detects "n1 stuck at 0". Say which part excites the fault and which part propagates it.</li>
+<li>Change the last line of <code>logic</code> to <code>return fix("y", n1 | n2 | a)</code>. Coverage now stops at 75%, because <code>b</code> no longer affects the output. Explain why redundant logic can't be fully tested.</li>
+</ol></li>
+</ul>
+<pre class="python"><code>import itertools
+
+
+def logic(a, b, c, fault=None):
+    &quot;&quot;&quot;y = (a AND b) OR (NOT c). `fault` = (net, stuck value).&quot;&quot;&quot;
+    nets = {&quot;a&quot;: a, &quot;b&quot;: b, &quot;c&quot;: c}
+    def fix(name, value):
+        return fault[1] if fault and fault[0] == name else value
+    a, b, c = (fix(n, nets[n]) for n in &quot;abc&quot;)
+    n1 = fix(&quot;n1&quot;, a &amp; b)
+    n2 = fix(&quot;n2&quot;, 1 - c)
+    return fix(&quot;y&quot;, n1 | n2)
+
+
+faults = [(net, v) for net in (&quot;a&quot;, &quot;b&quot;, &quot;c&quot;, &quot;n1&quot;, &quot;n2&quot;, &quot;y&quot;) for v in (0, 1)]
+patterns = list(itertools.product([0, 1], repeat=3))
+detects = {p: {f for f in faults if logic(*p) != logic(*p, fault=f)} for p in patterns}
+
+chosen, left = [], set(faults)
+while left:
+    best = max(patterns, key=lambda p: len(detects[p] &amp; left))
+    if not detects[best] &amp; left:
+        break
+    chosen.append(best)
+    left -= detects[best]
+    print(f&quot;pattern {best}: total coverage {1 - len(left) / len(faults):.0%}&quot;)
+print(&quot;undetectable:&quot;, left or &quot;none&quot;)</code></pre>
+<p>Output when I ran it: four of the eight patterns reach 100%, with coverage growing 42%, 75%, 92%, 100%.</p>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 2: read a shmoo</strong> (Python only, 30 minutes)</label>
+<ol type="1">
+<li>Save the code as <code>shmoo.py</code> and run it. The first plot has a normal diagonal edge. The second has a wall.</li>
+<li>Cover the code and explain aloud what each shape suggests and what you would measure next.</li>
+<li>Add a hole: make parts fail between 1,150 and 1,250 MHz at 0.90 V and above. What real problem could do that?</li>
+</ol></li>
+</ul>
+<pre class="python"><code>def fmax(volts, temp_c):
+    &quot;&quot;&quot;Fake part: speed rises with voltage and falls a little when hot.&quot;&quot;&quot;
+    return 1000 + 2500 * (volts - 0.70) - 1.0 * (temp_c - 25)
+
+
+def passes(volts, mhz, temp_c, coupling_bug=False):
+    if coupling_bug and volts &gt; 0.93:      # fault that ignores frequency
+        return False
+    return mhz &lt;= fmax(volts, temp_c)
+
+
+def shmoo(temp_c, coupling_bug=False):
+    volts = [0.70 + 0.05 * i for i in range(7)]
+    for mhz in range(1800, 900, -100):
+        row = &quot;&quot;.join(&quot;   P &quot; if passes(v, mhz, temp_c, coupling_bug) else &quot;   . &quot; for v in volts)
+        print(f&quot;{mhz:5d} {row}&quot;)
+    print(&quot;      &quot; + &quot;&quot;.join(f&quot;{v:5.2f}&quot; for v in volts) + &quot;  V\n&quot;)
+
+
+print(&quot;Hot, 105 C&quot;)
+shmoo(105)
+print(&quot;Hot, with a wall at high voltage&quot;)
+shmoo(105, coupling_bug=True)</code></pre>
+<p>Second plot when I ran it:</p>
+<pre class="text"><code>Hot, with a wall at high voltage
+ 1800    .    .    .    .    .    .    . 
+ 1700    .    .    .    .    .    .    . 
+ 1600    .    .    .    .    .    .    . 
+ 1500    .    .    .    .    .    .    . 
+ 1400    .    .    .    .    P    .    . 
+ 1300    .    .    .    .    P    .    . 
+ 1200    .    .    .    P    P    .    . 
+ 1100    .    .    P    P    P    .    . 
+ 1000    .    P    P    P    P    .    . 
+       0.70 0.75 0.80 0.85 0.90 0.95 1.00  V</code></pre>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 3: put numbers on quality</strong> (Python only, 20 minutes)</label>
+<ol type="1">
+<li>Save the code as <code>quality.py</code> and run it. It produces the DPPM table in 3.4 and the FIT example in 3.8.</li>
+<li>Find the coverage needed for 100 DPPM at 70% yield. (Answer: about 99.97%.)</li>
+<li>Repeat the FIT line with 77 parts instead of 231, and explain why small samples look bad.</li>
+</ol></li>
+</ul>
+<pre class="python"><code>import math
+
+
+def dppm(yield_, coverage):
+    &quot;&quot;&quot;Williams-Brown estimate of bad parts that pass, per million shipped.&quot;&quot;&quot;
+    return (1 - yield_ ** (1 - coverage)) * 1e6
+
+
+for y in (0.9, 0.7, 0.5):
+    print(f&quot;yield {y:.0%}: &quot; + &quot;, &quot;.join(f&quot;{c:.1%} -&gt; {dppm(y, c):6.0f}&quot; for c in (0.95, 0.99, 0.999)))
+
+# Zero-failure life test: chi-square(CL, 2) / 2 equals -ln(1 - CL)
+units, hours, accel = 3 * 77, 1000, 77
+for cl in (0.60, 0.90):
+    fit = -math.log(1 - cl) / (units * hours * accel) * 1e9
+    print(f&quot;0 fails in {units} units x {hours} h, {cl:.0%} confidence: below {fit:.0f} FIT&quot;)
+k = 8.617e-5
+print(&quot;AF 125C to 55C at 0.7 eV:&quot;, round(math.exp(0.7 / k * (1 / 328.15 - 1 / 398.15)), 1))</code></pre>
+<h2 id="8-interview-questions">8. Interview questions</h2>
+<h3 id="theory">Theory</h3>
+<p><strong>1. How do verification, validation and production test differ?</strong>
+Verification checks the design before manufacture. Validation checks real silicon in real conditions, on a small number of parts. Production test checks every part for manufacturing defects, in seconds, against fixed limits.</p>
+<p><strong>2. Explain scan to someone who has never seen it.</strong>
+In test mode the flops connect into shift registers. You shift in a known state, pulse the functional clock once or twice, and shift out the result. That turns a deep sequential problem into a simple one, because you can set and see the state directly.</p>
+<p><strong>3. Stuck-at versus transition faults: why do you need both?</strong>
+Stuck-at patterns can run slowly and find hard opens and shorts. A resistive defect still reaches the right value, only late, so it passes a slow test. Transition patterns launch a change and capture it at speed.</p>
+<p><strong>4. Fault coverage is 99%. Is that good?</strong>
+It depends on yield and on the fault model. With 70% yield, the Williams-Brown model predicts roughly 3,600 DPPM at 99%. It also says nothing about defects the model doesn't represent. I would ask about transition and cell-aware coverage and look at actual SLT and field fallout.</p>
+<p><strong>5. Why do companies run SLT if ATE coverage is high?</strong>
+Structural tests rely on fault models and run in artificial conditions. SLT boots software and exercises shared resources, power states and clock crossings together. The cost is minutes per part, no clean coverage number, and harder diagnosis.</p>
+<p><strong>6. What is the difference between characterization and qualification?</strong>
+Characterization measures where the limits are and how parts spread. Qualification is a formal set of stress tests with fixed samples and pass criteria, to show that the product will last.</p>
+<p><strong>7. How do you set a production test limit?</strong>
+Start from the specification. Measure the distribution across process, voltage and temperature. Subtract a guard band for tester error, bench-to-ATE offset and aging. Then check both sides: how many bad parts escape and how many good parts are lost.</p>
+<p><strong>8. HTOL ran 231 parts for 1,000 hours with no failures. What can you claim?</strong>
+Not zero failures. With an acceleration factor of 77, it is below about 52 FIT at 60% confidence. For the stress itself, 0 of 231 shows that less than about 1% would fail, at 90% confidence. The claim also depends on the activation energy being right for the mechanism.</p>
+<p><strong>9. What is RAS, and how do you validate it?</strong>
+Detecting, containing, correcting and reporting errors, so a system stays available. I would inject each error type and check detection, severity, logged address, containment and recovery. I would also test storms, meaning many errors at once, and errors during recovery.</p>
+<h3 id="scenario">Scenario</h3>
+<p><strong>10. SLT fails 1% of parts that passed ATE. What do you do?</strong>
+Retest first to remove station and handling problems. Pareto by test, lot, wafer position and station. Then shmoo failing and passing parts to find the condition that separates them. If ATE never tests that condition, add it, and measure the catch rate, overkill and time before proposing it.</p>
+<p><strong>11. A part works on your bench but fails on ATE.</strong>
+Assume the setups differ before blaming either. Compare voltage at the die, junction temperature, clock source, reset sequence and test content. Run one golden part and one failing part on both. A constant offset points to sensing or calibration. A failure on one pattern points to timing or test content.</p>
+<p><strong>12. The shmoo shows a hole in the middle of the passing region.</strong>
+Repeat it with finer steps and on a second part, and randomize the order so drift can't draw the shape. If it is real, ask what changes at that frequency: PLL band or divider, a clock ratio between domains, or a power-network resonance. Move one of those and see whether the hole moves.</p>
+<p><strong>13. Vmin on one lot is 25 mV worse. Do you ship it?</strong>
+Check the measurement with a golden part first. If it is real, compare with the limit and the guard band, not with the previous lot. Look at process monitors and whether the whole distribution moved or only a tail. A tail suggests defects and is the bigger worry. Ship only parts that meet the limit, and involve reliability if the margin for aging is reduced.</p>
+<p><strong>14. A customer returns 12 GPUs for wrong results with no logged errors.</strong>
+Treat it as possible silent data corruption. Collect workload, temperature, firmware and history. Reproduce with the customer's kernel and compare against a reference result, per core, across voltage, frequency and temperature. Check for common lots. Then ask two questions: why did the hardware not detect it, and which test should have caught it?</p>
+<p><strong>15. You are told to cut test time by 30%. How?</strong>
+Order the tests by unique catches per second. Remove or sample tests that catch nothing unique over a large volume, run more in parallel, and stop at the first failure. Keep rare but serious screens. Prove it on historical data by counting the escapes the shorter program would have allowed. For scale, one second per part on a million parts is about 278 tester-hours.</p>
+<p><strong>16. The customer wants proof of under 100 DPPM. How many parts?</strong>
+With zero failures, the rule of three needs about 30,000 parts for 95% confidence. That is rarely practical in validation, so combine coverage, SLT fallout, early-life data and field returns, and say clearly which part is measured and which is estimated.</p>
+<p><strong>17. You come from post-silicon validation, not ATE. Why should we hire you for this?</strong>
+Be direct: "I haven't owned an ATE program. My work is the step before it: finding failures, reducing them to a condition, and proving the cause." Then connect one real example to a production screen. A failure you isolated by voltage, frequency or temperature works well. Don't claim tester experience you don't have.</p>
+<h2 id="9-self-check-quiz">9. Self-check quiz</h2>
+<ol type="1">
+<li>What are the three steps of a scan test?</li>
+<li>Which fault model finds a wire that is resistive but not broken?</li>
+<li>Name one thing SLT exercises that scan does not.</li>
+<li>What is overkill?</li>
+<li>A shmoo fails above 0.95 V at every frequency. Name one likely cause.</li>
+<li>Why is a test limit tighter than the specification?</li>
+<li>What are the usual HTOL sample size, time and temperature?</li>
+<li>Which part of the bathtub curve does burn-in target?</li>
+<li>What does SECDED do?</li>
+<li>Why does failure analysis start with non-destructive steps?</li>
+</ol>
+<details>
+<summary>Answers</summary>
+
+<ol type="1">
+<li>Shift in, capture, shift out.</li>
+<li>Transition (or path delay).</li>
+<li>Any of: software-controlled power states, shared-resource contention, clock-domain crossings under real traffic.</li>
+<li>Rejecting good parts.</li>
+<li>Hold violation, coupling, or a memory limit.</li>
+<li>To cover measurement error, aging and untested conditions.</li>
+<li>3 lots × 77 parts, 1,000 hours, junction at least 125 °C.</li>
+<li>Early life.</li>
+<li>Corrects a single-bit error and detects a double-bit error.</li>
+<li>Cutting a part destroys evidence, and you can only do it once.</li>
+</ol>
+</details>
+
+<h2 id="10-resources">10. Resources</h2>
+<ul>
+<li><a href="https://arxiv.org/pdf/2508.01786">Silent Data Corruption by 10× Test Escapes</a> (free). Read before Google or any AI silicon interview.</li>
+<li><a href="https://arxiv.org/pdf/2103.06656">Exploring the Mysteries of System-Level Test</a> (free). The best explanation found of why SLT exists.</li>
+<li><a href="https://semiengineering.com/hbm-shifts-testing-left-to-preserve-ai-chip-yield/">HBM test and AI chip yield</a>, Semiconductor Engineering (free).</li>
+<li><a href="https://docs.nvidia.com/deploy/pdf/a100-gpu-mem-error-mgmt.pdf">NVIDIA GPU memory error management</a> (free). A concrete RAS design to talk about.</li>
+<li><a href="https://www.ti.com/quality-reliability/reliability/testing.html">TI reliability testing</a> (free). Short definitions of each stress test.</li>
+<li><em>Essentials of Electronic Testing</em>, Bushnell and Agrawal. The classic textbook, paid. Named from memory.</li>
+</ul>
+<p><em>Statements without a link are standard engineering knowledge that I did not check against a source. Sources were read as web extracts, not in full. Checked Dec 25, 2026.</em></p>
+<p class="next"><a href="../index.html#guides">All study guides</a><a href="../technical-interview-questions.html">Practice questions</a></p>
+</main></body>
+</html>

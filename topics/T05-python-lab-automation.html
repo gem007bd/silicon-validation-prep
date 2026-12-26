@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>T05 ��� Python for lab automation</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body><main>
+<p class="home"><a href="../index.html">All study pages</a></p>
+<h1 id="t05--python-for-lab-automation">T05 — Python for lab automation</h1>
+<blockquote>
+<p><strong>Covers:</strong> PyVISA/SCPI, pytest, pandas/matplotlib, data parsing, logging, MATLAB basics for measurement data</p>
+</blockquote>
+<hr />
+<h2 id="1-cheat-sheet">1. Cheat sheet</h2>
+<blockquote>
+<p><strong>About 4 hours in all.</strong> First sitting: sections 1 to 3. Second: exercise 1 and the theory questions. Third: the scenarios and live-coding practice.</p>
+</blockquote>
+<ol type="1">
+<li><strong>Stack:</strong> test → driver class → PyVISA → VISA library → USB, LAN or GPIB → instrument.</li>
+<li><strong>SCPI is text commands.</strong> A <code>?</code> means the instrument will answer: <code>VOLT 0.75</code> sets, <code>VOLT?</code> asks.</li>
+<li><strong><code>query()</code> is <code>write()</code> followed by <code>read()</code></strong> (<a href="https://pyvisa.readthedocs.io/en/latest/introduction/communication.html">PyVISA docs</a>).</li>
+<li><strong>Most first-day failures are the termination character or the timeout.</strong></li>
+<li><strong><code>*OPC?</code> returns 1 only after pending commands finish</strong> (<a href="https://rfmw.em.keysight.com/bihelpfiles/Truevolt/WebHelp/US/Content/__I_SCPI/IEEE-488_Common_Commands.htm">Keysight</a>). Use it instead of guessing with <code>sleep()</code>.</li>
+<li><strong>Read the error queue after each setup</strong> (<code>SYST:ERR?</code>). Instruments often ignore bad commands silently.</li>
+<li><strong>Fixtures put hardware back in a safe state</strong>, even when a test fails.</li>
+<li><strong>Save raw data and context:</strong> chip ID, board, firmware, temperature, instrument calibration, script version.</li>
+<li><strong>Separate "chip failed" from "test couldn't run".</strong> They need different people.</li>
+<li><strong>Simulate instruments</strong> so the code can be tested without a bench.</li>
+</ol>
+<h2 id="2-why-it-matters">2. Why it matters</h2>
+<p><strong>16 of 21 jobs name Python:</strong> #2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19 and 21. Google #11 also asks for automated test scripts without naming a language. (Counted from short summaries of <a href="../index.html#jobs">the 21 jobs</a>.)</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>What the posting asks</th>
+<th>Jobs</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Lab automation that other people rely on</td>
+<td>NVIDIA #2</td>
+</tr>
+<tr class="even">
+<td>Tools and infrastructure for silicon labs</td>
+<td>Apple #7 and #8</td>
+</tr>
+<tr class="odd">
+<td>Parsing, logging and test control, growing into automation</td>
+<td>Infineon #13</td>
+</tr>
+<tr class="even">
+<td>Automated chip and board tests with compliance reports</td>
+<td>Astera Labs #15</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="3-core-concepts">3. Core concepts</h2>
+<h3 id="30-the-basics-in-plain-words">3.0 The basics in plain words</h3>
+<ul>
+<li><strong>Why automate:</strong> a person can take a few dozen careful readings a day. A script takes thousands, in the same way each time, overnight.</li>
+<li><strong>An instrument is a small server.</strong> You send it a line of text and it may send one back.</li>
+<li><strong>An address</strong> says which instrument, as a URL does. <strong>A session</strong> is the open connection to it.</li>
+<li><strong>A test</strong> is three steps: set the conditions, measure, compare with a limit.</li>
+<li><strong>pytest</strong> finds functions whose names start with <code>test_</code>, runs them and reports each <code>assert</code> that fails.</li>
+<li><strong>pandas</strong> is a table in memory. Each column is one quantity and each row is one measurement.</li>
+</ul>
+<h3 id="31-the-layers">3.1 The layers</h3>
+<pre><code> pytest test          &quot;at 0.75 V the link must train&quot;
+      │
+ Driver class         psu.set_voltage(0.75)        &lt;- only this layer knows SCPI
+      │
+ PyVISA               inst.write(&quot;VOLT 0.750&quot;)
+      │
+ VISA library         vendor library or pyvisa-py
+      │
+ USB / LAN / GPIB     instrument</code></pre>
+<p>This is the usual rule of hiding a dependency behind an interface. Changing the supply vendor should change one class and no tests.</p>
+<h3 id="32-scpi-in-five-minutes">3.2 SCPI in five minutes</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Command</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>*IDN?</code></td>
+<td>Identify: maker, model, serial, firmware</td>
+</tr>
+<tr class="even">
+<td><code>*RST</code></td>
+<td>Return to default settings</td>
+</tr>
+<tr class="odd">
+<td><code>*CLS</code></td>
+<td>Clear event registers and the error queue</td>
+</tr>
+<tr class="even">
+<td><code>*OPC?</code></td>
+<td>Reply 1 when pending commands are done</td>
+</tr>
+<tr class="odd">
+<td><code>SYST:ERR?</code></td>
+<td>Read the next error from the queue</td>
+</tr>
+<tr class="even">
+<td><code>MEAS:VOLT?</code></td>
+<td>Measure and return a value (exact form varies)</td>
+</tr>
+</tbody>
+</table></div>
+<p>The commands starting with <code>*</code> come from IEEE 488.2 and are shared by most instruments (<a href="https://rfmw.em.keysight.com/bihelpfiles/Truevolt/WebHelp/US/Content/__I_SCPI/IEEE-488_Common_Commands.htm">Keysight's list</a>). The rest varies by model, so always use that model's programming guide.</p>
+<h3 id="33-three-timing-problems">3.3 Three timing problems</h3>
+<ul>
+<li><strong>Command finished?</strong> The instrument accepted the text, but the action is still running. Use <code>*OPC?</code>.</li>
+<li><strong>Signal settled?</strong> The supply says 0.75 V, but the chip hasn't got there. Read back or wait for a known settling time.</li>
+<li><strong>Reply slow?</strong> Raise <code>inst.timeout</code> for long captures. The <a href="https://pyvisa.readthedocs.io/en/latest/introduction/communication.html">docs</a> also describe <code>query_delay</code> for instruments that need a pause between write and read.</li>
+</ul>
+<h3 id="34-pytest-ideas-that-map-to-a-lab">3.4 pytest ideas that map to a lab</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>pytest</th>
+<th>In the lab</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Fixture</td>
+<td>Connect, configure, hand over, then make safe</td>
+</tr>
+<tr class="even">
+<td>Fixture scope <code>session</code></td>
+<td>Open an instrument once, not once per test</td>
+</tr>
+<tr class="odd">
+<td><code>parametrize</code></td>
+<td>Voltage, temperature and speed corners</td>
+</tr>
+<tr class="even">
+<td>Marker</td>
+<td><code>@pytest.mark.thermal</code> for tests that need the chamber</td>
+</tr>
+<tr class="odd">
+<td>Skip</td>
+<td>Equipment is missing</td>
+</tr>
+<tr class="even">
+<td>Error, not failure</td>
+<td>Setup broke, so the chip was never tested</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="35-data-one-row-per-measurement">3.5 Data: one row per measurement</h3>
+<pre><code> timestamp | chip | board | volts | temp_c | mhz | test | value | unit | passed | script_rev</code></pre>
+<p>Long format like this lets pandas group, pivot and plot without special cases. Keep raw files unchanged, and make every plot from them by script.</p>
+<h3 id="36-matlab-basics-for-measurement-data">3.6 MATLAB basics for measurement data</h3>
+<p>Infineon #13 names MATLAB for analysis, and Astera Labs #15 accepts Python <strong>or</strong> MATLAB. The same steps in both:</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Task</th>
+<th>MATLAB</th>
+<th>Python</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Load a table</td>
+<td><code>T = readtable("d.csv")</code></td>
+<td><code>df = pd.read_csv("d.csv")</code></td>
+</tr>
+<tr class="even">
+<td>First element</td>
+<td><code>x(1)</code></td>
+<td><code>x[0]</code></td>
+</tr>
+<tr class="odd">
+<td>Multiply element by element</td>
+<td><code>a .* b</code></td>
+<td><code>a * b</code></td>
+</tr>
+<tr class="even">
+<td>Fit a line</td>
+<td><code>p = polyfit(x, y, 1)</code></td>
+<td><code>p = np.polyfit(x, y, 1)</code></td>
+</tr>
+<tr class="odd">
+<td>Spectrum</td>
+<td><code>Y = fft(x)</code></td>
+<td><code>Y = np.fft.fft(x)</code></td>
+</tr>
+<tr class="even">
+<td>Plot</td>
+<td><code>plot(x, y)</code></td>
+<td><code>plt.plot(x, y)</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Two traps when moving between them: MATLAB counts from 1, and its <code>*</code> is matrix multiplication. The MATLAB column was not run; I had no MATLAB here.</p>
+<p><strong>Worked idea, jitter spectrum:</strong> take the edge times, subtract the ideal edge times to get the time error of each edge, remove the average and slope, then take the FFT. A peak at 100 MHz points to a clock, and one near the regulator's switching frequency points to the supply. Edges exist only where data changes, so fill the gaps by interpolation or use a clock-like pattern.</p>
+<h2 id="4-how-a-validation-engineer-uses-it">4. How a validation engineer uses it</h2>
+<ul>
+<li><strong>Bring-up:</strong> a script that powers up in order, logs current at each step and stops at the first bad value.</li>
+<li><strong>Debug:</strong> loop a rare failure overnight, and capture only when it happens.</li>
+<li><strong>Characterization:</strong> sweep voltage, frequency and temperature across many parts.</li>
+<li><strong>Reporting:</strong> turn thousands of rows into one plot and one sentence.</li>
+</ul>
+<p><strong>Scenario: overnight voltage and frequency sweep (illustrative)</strong></p>
+<ol type="1">
+<li>Order the loops by cost. Temperature takes minutes to settle, so it is the outer loop. Voltage and frequency change in milliseconds, so they go inside.</li>
+<li>At each point: set, wait until settled, read back, run the test, save the row at once.</li>
+<li>After a hang, power-cycle the chip, record "hang" and go on.</li>
+<li>Restart from the last saved row if the script stops.</li>
+<li>In the morning, plot pass/fail per part. One part fails at 1400 MHz and 0.70 V while the others pass.</li>
+<li>Before calling it a slow part, check that its readback voltage was the same.</li>
+</ol>
+<h2 id="5-common-failures--how-theyre-debugged">5. Common failures &amp; how they're debugged</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Symptom</th>
+<th>Likely cause</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Timeout on the first <code>*IDN?</code></td>
+<td>Wrong termination, wrong address, instrument in local mode</td>
+<td>Set <code>read_termination</code> and <code>write_termination</code>, list resources, try the vendor tool</td>
+</tr>
+<tr class="even">
+<td>Query times out but the write works</td>
+<td>The command was invalid, so there is no reply</td>
+<td>Read <code>SYST:ERR?</code></td>
+</tr>
+<tr class="odd">
+<td>Values shifted by one test</td>
+<td>An old reply was left in the buffer</td>
+<td>Clear the instrument, always pair each query with one read</td>
+</tr>
+<tr class="even">
+<td>First point of every sweep is wrong</td>
+<td>Not settled</td>
+<td>Wait on <code>*OPC?</code>, then read back</td>
+</tr>
+<tr class="odd">
+<td>Results differ between stations</td>
+<td>Calibration, cable loss, library versions</td>
+<td>Log all three, measure a reference part</td>
+</tr>
+<tr class="even">
+<td>Script works alone, fails in the suite</td>
+<td>State left by an earlier test</td>
+<td>Reset in the fixture, run tests in random order</td>
+</tr>
+<tr class="odd">
+<td>Chip damaged</td>
+<td>No limits in software</td>
+<td>Limits in the driver <strong>and</strong> on the supply itself</td>
+</tr>
+<tr class="even">
+<td>Sweep stopped at 3 a.m.</td>
+<td>One exception ended the run</td>
+<td>Catch per point, record, recover, continue</td>
+</tr>
+<tr class="odd">
+<td>Data can't be explained later</td>
+<td>Conditions weren't saved</td>
+<td>Save context with every row</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="6-key-terms-glossary">6. Key terms glossary</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Term</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>VISA</td>
+<td>Standard interface for talking to instruments</td>
+</tr>
+<tr class="even">
+<td>PyVISA</td>
+<td>Python wrapper for VISA</td>
+</tr>
+<tr class="odd">
+<td>pyvisa-py</td>
+<td>Backend written in Python, no vendor library needed</td>
+</tr>
+<tr class="even">
+<td>pyvisa-sim</td>
+<td>Backend that simulates instruments</td>
+</tr>
+<tr class="odd">
+<td>SCPI</td>
+<td>Standard text commands for instruments</td>
+</tr>
+<tr class="even">
+<td>IEEE 488.2</td>
+<td>Standard behind the <code>*</code> commands</td>
+</tr>
+<tr class="odd">
+<td>GPIB</td>
+<td>Older parallel instrument bus</td>
+</tr>
+<tr class="even">
+<td>Resource string</td>
+<td>Address such as <code>TCPIP0::192.0.2.10::inst0::INSTR</code></td>
+</tr>
+<tr class="odd">
+<td>Termination</td>
+<td>Character that ends a message, often a line feed</td>
+</tr>
+<tr class="even">
+<td>Timeout</td>
+<td>How long to wait for a reply</td>
+</tr>
+<tr class="odd">
+<td>Settling time</td>
+<td>Time for a signal to reach its final value</td>
+</tr>
+<tr class="even">
+<td>Remote sense</td>
+<td>Measuring voltage at the load, not at the supply</td>
+</tr>
+<tr class="odd">
+<td>DUT</td>
+<td>Device under test</td>
+</tr>
+<tr class="even">
+<td>Golden unit</td>
+<td>Known-good part used to check the setup</td>
+</tr>
+<tr class="odd">
+<td>Driver</td>
+<td>Class that hides an instrument's commands</td>
+</tr>
+<tr class="even">
+<td>Fixture</td>
+<td>pytest setup and cleanup code</td>
+</tr>
+<tr class="odd">
+<td>Parametrize</td>
+<td>Run one test over many inputs</td>
+</tr>
+<tr class="even">
+<td>HIL</td>
+<td>Hardware in the loop</td>
+</tr>
+<tr class="odd">
+<td>Idempotent</td>
+<td>Safe to run twice with the same result</td>
+</tr>
+<tr class="even">
+<td>Gauge R&amp;R</td>
+<td>Study of how much variation comes from the measurement itself</td>
+</tr>
+<tr class="odd">
+<td>Limit file</td>
+<td>Pass/fail limits kept outside the code</td>
+</tr>
+<tr class="even">
+<td>Flaky test</td>
+<td>Passes and fails with no real change</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="7-hands-on-practice">7. Hands-on practice</h2>
+<p>I ran all of this code on Python 3.13 with PyVISA 1.16.2, pyvisa-sim 0.7.1, pandas 3.0.5 and pytest 9.1.1. No hardware is needed.</p>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 1: control a simulated power supply</strong> (45 minutes)</label>
+<ol type="1">
+<li><code>pip install pyvisa pyvisa-sim pytest pandas matplotlib</code></li>
+<li>Save the three files below in one folder.</li>
+<li>Run <code>pytest -v</code>. All 6 tests should pass.</li>
+<li>Change <code>read_termination</code> to <code>"\r"</code> and run again, so you recognize that failure later.</li>
+</ol></li>
+</ul>
+<p><code>bench.yaml</code> (the simulated instrument, in <a href="https://pyvisa.readthedocs.io/projects/pyvisa-sim/en/latest/definitions.html">pyvisa-sim's format</a>):</p>
+<pre class="yaml"><code>spec: &quot;1.1&quot;
+devices:
+  psu:
+    eom:
+      TCPIP INSTR:
+        q: &quot;\n&quot;
+        r: &quot;\n&quot;
+    error: ERROR
+    dialogues:
+      - q: &quot;*IDN?&quot;
+        r: &quot;ACME,PSU-SIM,SN001,1.0&quot;
+    properties:
+      voltage:
+        default: 0.75
+        getter:
+          q: &quot;VOLT?&quot;
+          r: &quot;{:.3f}&quot;
+        setter:
+          q: &quot;VOLT {:.3f}&quot;
+        specs:
+          min: 0.60
+          max: 0.90
+          type: float
+      output:
+        default: 0
+        getter:
+          q: &quot;OUTP?&quot;
+          r: &quot;{:d}&quot;
+        setter:
+          q: &quot;OUTP {:d}&quot;
+        specs:
+          valid: [0, 1]
+          type: int
+resources:
+  TCPIP0::192.0.2.10::inst0::INSTR:
+    device: psu</code></pre>
+<p><code>psu.py</code>:</p>
+<pre class="python"><code>import logging
+import pyvisa
+
+log = logging.getLogger(&quot;bench.psu&quot;)
+ADDRESS = &quot;TCPIP0::192.0.2.10::inst0::INSTR&quot;
+
+
+class PowerSupply:
+    &quot;&quot;&quot;Small driver: tests call methods, only this class knows SCPI.&quot;&quot;&quot;
+
+    def __init__(self, rm, address, v_max=0.90):
+        self.v_max = v_max
+        self.inst = rm.open_resource(
+            address, read_termination=&quot;\n&quot;, write_termination=&quot;\n&quot;)
+        self.inst.timeout = 2000  # milliseconds
+
+    def _write(self, cmd):
+        log.info(&quot;TX %s&quot;, cmd)
+        self.inst.write(cmd)
+
+    def _query(self, cmd):
+        reply = self.inst.query(cmd).strip()
+        log.info(&quot;TX %s RX %s&quot;, cmd, reply)
+        return reply
+
+    def identify(self):
+        return self._query(&quot;*IDN?&quot;)
+
+    def set_voltage(self, volts):
+        if not 0 &lt; volts &lt;= self.v_max:
+            raise ValueError(f&quot;{volts} V is outside the 0-{self.v_max} V limit&quot;)
+        self._write(f&quot;VOLT {volts:.3f}&quot;)
+        actual = float(self._query(&quot;VOLT?&quot;))
+        if abs(actual - volts) &gt; 0.001:
+            raise RuntimeError(f&quot;asked for {volts} V, supply reports {actual} V&quot;)
+
+    def output(self, on):
+        self._write(f&quot;OUTP {int(on)}&quot;)
+
+    def is_on(self):
+        return self._query(&quot;OUTP?&quot;) == &quot;1&quot;
+
+    def close(self):
+        self.output(False)
+        self.inst.close()
+
+
+def open_sim():
+    return PowerSupply(pyvisa.ResourceManager(&quot;bench.yaml@sim&quot;), ADDRESS)</code></pre>
+<p><code>test_psu.py</code>:</p>
+<pre class="python"><code>import pytest
+from psu import open_sim
+
+
+@pytest.fixture
+def psu():
+    supply = open_sim()
+    yield supply
+    supply.close()  # runs even when the test fails
+
+
+def test_identity(psu):
+    assert &quot;PSU-SIM&quot; in psu.identify()
+
+
+@pytest.mark.parametrize(&quot;volts&quot;, [0.675, 0.750, 0.825])
+def test_voltage_readback(psu, volts):
+    psu.set_voltage(volts)
+
+
+def test_limit_blocks_overvoltage(psu):
+    with pytest.raises(ValueError):
+        psu.set_voltage(1.2)
+
+
+def test_output_toggles(psu):
+    psu.output(True)
+    assert psu.is_on()</code></pre>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 2: make a shmoo plot</strong> (30 minutes)</label>
+<ol type="1">
+<li>Save as <code>shmoo.py</code>, run it, and open <code>shmoo.png</code>.</li>
+<li>Find the pass/fail boundary, and explain why it slopes.</li>
+<li>Repeat each point five times and plot the pass rate instead. The boundary becomes a band, which is closer to real silicon.</li>
+</ol></li>
+</ul>
+<pre class="python"><code>import numpy as np
+import pandas as pd
+import matplotlib
+matplotlib.use(&quot;Agg&quot;)
+import matplotlib.pyplot as plt
+
+rng = np.random.default_rng(7)
+rows = []
+for volts in np.arange(0.60, 0.91, 0.05):
+    for mhz in range(800, 2001, 200):
+        fmax = 4000 * (volts - 0.30)          # made-up chip model
+        measured = fmax + rng.normal(0, 40)   # run-to-run noise
+        rows.append({&quot;volts&quot;: round(volts, 2), &quot;mhz&quot;: mhz,
+                     &quot;passed&quot;: mhz &lt;= measured})
+df = pd.DataFrame(rows)
+df.to_csv(&quot;shmoo.csv&quot;, index=False)
+
+grid = df.pivot(index=&quot;mhz&quot;, columns=&quot;volts&quot;, values=&quot;passed&quot;).sort_index(ascending=False)
+print(grid.replace({True: &quot;P&quot;, False: &quot;.&quot;}).to_string())
+
+plt.imshow(grid.astype(int), aspect=&quot;auto&quot;, cmap=&quot;RdYlGn&quot;)
+plt.xticks(range(len(grid.columns)), grid.columns)
+plt.yticks(range(len(grid.index)), grid.index)
+plt.xlabel(&quot;Core voltage (V)&quot;)
+plt.ylabel(&quot;Clock (MHz)&quot;)
+plt.savefig(&quot;shmoo.png&quot;, dpi=150)</code></pre>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 3: parse a messy log</strong> (45 minutes)</label>
+<ol type="1">
+<li>Save the output of <code>dmesg</code> on any Linux machine.</li>
+<li>Write a regular expression for timestamp, source and message.</li>
+<li>Load it into pandas and list the ten most common sources.</li>
+<li>Report how many lines did <strong>not</strong> match. A parser that drops lines silently hides bugs.</li>
+</ol></li>
+</ul>
+<h2 id="8-interview-questions">8. Interview questions</h2>
+<h3 id="theory">Theory</h3>
+<p><strong>1. What happens when you call <code>query("*IDN?")</code>?</strong>
+PyVISA writes the text with the write termination, then reads until the read termination, an end signal or the timeout. The instrument parses the command and puts its reply in an output buffer.</p>
+<p><strong>2. <code>*OPC?</code>, <code>*WAI</code> or <code>sleep()</code>?</strong>
+<code>*OPC?</code> makes your script wait for a reply after the work is done. <code>*WAI</code> makes the instrument hold later commands. <code>sleep()</code> is a guess: too short is wrong, too long is slow. None of them proves that the voltage at the chip has settled.</p>
+<p><strong>3. Why wrap an instrument in a class?</strong>
+Tests stay readable, limits are enforced in one place, the vendor can change, and a simulated version can replace it.</p>
+<p><strong>4. How do you choose fixture scope?</strong>
+Session scope for slow connections, function scope for state that must be clean. A common mix is one session connection plus a per-test reset.</p>
+<p><strong>5. How would you store results from 500 parts?</strong>
+One row per measurement with full context, in Parquet or a database rather than a spreadsheet. Raw captures go in files that the row points to.</p>
+<p><strong>6. Python is slow. When does it matter?</strong>
+Rarely for instruments, because the hardware dominates. It matters for bulk data and tight loops. Then use vectorized NumPy, let the instrument run its own sweep list, or move the loop into firmware.</p>
+<p><strong>7. How do you know a measurement is good enough for the limit?</strong>
+Repeat it on one part to get the spread, across operators and stations if possible. If that spread uses a large part of the limit, the pass/fail result isn't trustworthy.</p>
+<h3 id="scenario">Scenario</h3>
+<p><strong>8. A test fails 1 run in 50. Chip or script?</strong>
+Keep the raw data for every run. Run the same test on a golden unit and on the simulator. If the golden unit also fails, look at the script or bench. If only one chip fails, look at whether it follows voltage or temperature.</p>
+<p><strong>9. A sweep takes 40 hours and you have 10.</strong>
+Measure where the time goes first. Then reorder the loops so slow settling changes least, replace fixed sleeps, search for the boundary with a binary search instead of a full grid, run stations in parallel, and drop points that never fail.</p>
+<p><strong>10. Two stations give a 3% different power result on one part.</strong>
+Swap parts of the setup one at a time: cables, sense wires, meter, fixture. Compare calibration dates, averaging settings and chip temperature. Remote sense wired differently is a common cause.</p>
+<p><strong>11. You get a 20 GB trace log and a hang. How do you start?</strong>
+Stream it rather than load it. Find the last good event, then list requests that never got a reply. Compare against a passing log up to the first difference.</p>
+<p><strong>12. A colleague's script set 1.2 V on a 0.75 V rail. What changes?</strong>
+Hardware limit on the supply first, then a limit in the driver, limits per product in a config file, a review rule, and a test that proves the limit blocks a bad value. Don't rely on people being careful.</p>
+<p><strong>13. Should an LLM triage regression failures?</strong>
+It is useful for grouping similar logs and drafting summaries. Keep pass/fail decisions in deterministic code, link each suggestion to raw lines, and measure how often it is right on failures you have already solved.</p>
+<p><strong>14. Live coding: find the lowest passing voltage.</strong>
+Binary search between a known pass and a known fail, and stop at the step size. Say the assumption aloud: pass/fail must be monotonic. Real chips can have holes, so confirm a few points around the answer.</p>
+<p><strong>15. Live coding: a 40 GB log doesn't fit in memory. Find the first error on each link.</strong>
+Read line by line and keep only the best answer per link. Compare timestamps, because merged logs may be out of order. Count the lines that don't parse. This version runs and passes its own checks:</p>
+<pre class="python"><code>import io
+import re
+
+LINE = re.compile(r&quot;^(?P&lt;ts&gt;\d+\.\d+)\s+link(?P&lt;link&gt;\d+)\s+(?P&lt;level&gt;\w+)\s+(?P&lt;msg&gt;.*)$&quot;)
+
+
+def first_errors(lines):
+    &quot;&quot;&quot;Return {link: (timestamp, message)} for the first ERROR on each link.&quot;&quot;&quot;
+    first, unparsed = {}, 0
+    for line in lines:                      # one line at a time, so memory stays flat
+        m = LINE.match(line)
+        if not m:
+            unparsed += 1
+            continue
+        link, ts = int(m[&quot;link&quot;]), float(m[&quot;ts&quot;])
+        if m[&quot;level&quot;] == &quot;ERROR&quot; and (link not in first or ts &lt; first[link][0]):
+            first[link] = (ts, m[&quot;msg&quot;])
+    return first, unparsed
+
+
+log = io.StringIO(&quot;&quot;&quot;\
+1.00 link0 INFO up 32GT/s
+2.50 link1 ERROR replay timeout
+2.10 link1 ERROR bad LCRC
+garbage line
+3.00 link0 ERROR receiver error
+&quot;&quot;&quot;)
+result, skipped = first_errors(log)
+assert result == {1: (2.10, &quot;bad LCRC&quot;), 0: (3.00, &quot;receiver error&quot;)}
+assert skipped == 1
+print(result, &quot;unparsed:&quot;, skipped)</code></pre>
+<p>Say the cost aloud: time grows with the log, memory grows only with the number of links. To go faster, split the file by byte ranges at line breaks and merge the per-link minimums.</p>
+<p><strong>16. How would you take a jitter spectrum from captured edge times?</strong>
+Fit a straight line through edge number and time. That line is the ideal clock. What's left is the time error of each edge. Apply a window, take the FFT, and read off the peaks. I ran this on simulated data with a 625 kHz tone of 2 ps:</p>
+<pre class="python"><code>import numpy as np
+
+rng = np.random.default_rng(1)
+f0 = 1e9                                          # clock-like pattern: one edge per ns
+n = np.arange(100_000)
+t = n / f0 + 2e-12 * np.sin(2 * np.pi * 625e3 * n / f0) + rng.normal(0, 0.5e-12, n.size)
+
+slope, offset = np.polyfit(n, t, 1)               # recovered ideal clock
+tie = t - (slope * n + offset)                    # time error of each edge
+window = np.hanning(n.size)
+spectrum = 2 * np.abs(np.fft.rfft(tie * window)) / window.sum()
+freq = np.fft.rfftfreq(n.size, d=slope)
+peak = spectrum[1:].argmax() + 1
+print(f&quot;peak at {freq[peak] / 1e3:.0f} kHz, amplitude {spectrum[peak] * 1e12:.2f} ps&quot;)</code></pre>
+<p>It prints a peak at 620 kHz and 1.70 ps, not exactly 625 kHz and 2 ps. <strong>Be ready to explain why:</strong> the capture lasts 100 µs, so FFT points are 10 kHz apart and the tone falls between two of them. A longer capture gives finer steps.</p>
+<p>Then use the frequency to find the source: hundreds of kHz suggests a switching regulator. Two limits to mention: real data has no edge on repeated bits, so fill the gaps or use a clock pattern, and the line fit doesn't behave like a real CDR, which would follow slow jitter.</p>
+<h2 id="9-self-check-quiz">9. Self-check quiz</h2>
+<ol type="1">
+<li>What does a <code>?</code> mean in SCPI?</li>
+<li>Which two PyVISA settings do you check first after a timeout?</li>
+<li>What does <code>*CLS</code> clear?</li>
+<li>Where should a voltage limit live?</li>
+<li>Which loop goes outside: temperature or voltage?</li>
+<li>What is the difference between a pytest failure and an error?</li>
+<li>Why save each row at once?</li>
+<li>What is a golden unit for?</li>
+<li>Why might a query time out when the write succeeded?</li>
+<li>What must be true for a binary search on voltage to work?</li>
+</ol>
+<details>
+<summary>Answers</summary>
+
+<ol type="1">
+<li>It is a query, so a reply will come.</li>
+<li>Terminations and the timeout value. Also check the address.</li>
+<li>The event registers and the error queue.</li>
+<li>In the supply's own protection, and in the driver.</li>
+<li>Temperature, because it settles slowly.</li>
+<li>A failure is a failed check. An error means that setup or cleanup broke.</li>
+<li>So a crash doesn't lose the night's data.</li>
+<li>To check the setup, separately from the chip.</li>
+<li>The command was invalid, so the instrument had nothing to send.</li>
+<li>Pass/fail changes only once across the range.</li>
+</ol>
+</details>
+
+<h2 id="10-resources">10. Resources</h2>
+<ul>
+<li><a href="https://pyvisa.readthedocs.io/en/latest/introduction/communication.html">PyVISA documentation</a>. Free. Start with "Communicating with your instrument".</li>
+<li><a href="https://pyvisa.readthedocs.io/projects/pyvisa-sim/en/latest/definitions.html">pyvisa-sim documentation</a>. Free.</li>
+<li><a href="https://www.ivifoundation.org/downloads/SCPI/scpi-99.pdf">SCPI-99 standard</a>. Free PDF. Reference only; link found by search, not read.</li>
+<li><a href="https://scdn.rohde-schwarz.com/ur/pws/dl_downloads/pdm/cl_manuals/getting_started/1179_4592_01/Remote_Control_SCPI_GettingStarted_en_04.pdf">Rohde &amp; Schwarz SCPI getting-started guide</a>. Free PDF; link found by search, not read.</li>
+<li><em>Python for Data Analysis</em>, Wes McKinney. The standard pandas book. From memory, so check for the current edition.</li>
+<li>pytest documentation, "How to use fixtures". From memory, no link checked.</li>
+</ul>
+<p><em>Statements without a link are standard engineering knowledge that I did not check against a source. Checked Dec 25, 2026.</em></p>
+<p class="next"><a href="../index.html#guides">All study guides</a><a href="../technical-interview-questions.html">Practice questions</a></p>
+</main></body>
+</html>

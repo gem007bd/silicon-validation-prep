@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>T09 ��� High-speed interfaces</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body><main>
+<p class="home"><a href="../index.html">All study pages</a></p>
+<h1 id="t09--high-speed-interfaces">T09 — High-speed interfaces</h1>
+<blockquote>
+<p><strong>Covers:</strong> PCIe (LTSSM, enumeration, config space), Ethernet, USB, InfiniBand, CXL, UCIe, MIPI, Xe Link and NVLink, automotive Ethernet (IEEE 802.3dm/ch), OIF CEI</p>
+</blockquote>
+<hr />
+<h2 id="1-cheat-sheet">1. Cheat sheet</h2>
+<blockquote>
+<p><strong>About 4 to 5 hours in all.</strong> First sitting: sections 1 to 3.4 (PCIe). Second: the rest of section 3 and section 5. Third: the questions. PCIe matters most, so start there.</p>
+</blockquote>
+<ol type="1">
+<li><strong>PCIe is packets over serial lanes.</strong> Three layers: transaction (TLPs), data link (sequence number, LCRC, ACK/NAK), physical (LTSSM, encoding, SerDes).</li>
+<li><strong>Link-up path:</strong> Detect → Polling → Configuration → L0. Speed changes and retraining go through <strong>Recovery</strong>.</li>
+<li><strong>A link first reaches L0 at 2.5 GT/s</strong>, then moves up through Recovery.</li>
+<li><strong>Equalization has four phases.</strong> 0 and 1 set the starting point, 2 tunes the Root Port transmitter, 3 tunes the Endpoint transmitter (<a href="https://intel.com/content/www/us/en/docs/programmable/683617/21-1/phy-ip-core-for-pcie-pipe-link-equalization.html">Intel</a>).</li>
+<li><strong>Gen5 is 32 GT/s, NRZ, 128b/130b:</strong> about 63 GB/s each way at x16 before packet overhead.</li>
+<li><strong>Gen6 (64 GT/s) moved to PAM4, 256-byte FLITs and FEC.</strong> Gen7 (128 GT/s) kept them.</li>
+<li><strong>"Works, but slow" is a bug.</strong> Compare <code>LnkSta</code> with <code>LnkCap</code> for speed <strong>and</strong> width.</li>
+<li><strong>Correctable errors are a warning of low margin.</strong> Count them per hour, not just pass/fail.</li>
+<li><strong>Ethernet at 100G per lane and above relies on FEC</strong>, so look at pre-FEC errors. Post-FEC can look perfect until it collapses.</li>
+<li><strong>BER proof takes bits:</strong> zero errors in 3/BER bits gives 95% confidence (<a href="https://www.iol.unh.edu/sites/default/files/knowledgebase/ethernet/BER-How_Many_Bits_18Mar2003.pdf">UNH-IOL</a>).</li>
+</ol>
+<h2 id="2-why-it-matters">2. Why it matters</h2>
+<p><strong>13 of 21 jobs</strong> name at least one interface in this guide: #1, 3, 4, 5, 9, 12, 13, 15, 16, 17, 18, 19 and 21. Several list it as preferred, not required.</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Interface</th>
+<th>Jobs (from <a href="../index.html#jobs">the 21 jobs</a>)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>PCIe</td>
+<td>11 jobs: #1, 3, 4, 9, 12, 15, 16, 17, 18, 19, 21</td>
+</tr>
+<tr class="even">
+<td>Ethernet</td>
+<td>7 jobs: #1, 4, 13, 15, 17, 18, 19</td>
+</tr>
+<tr class="odd">
+<td>USB, CXL, UCIe</td>
+<td>2 jobs each</td>
+</tr>
+<tr class="even">
+<td>InfiniBand, MIPI, automotive Ethernet, OIF CEI</td>
+<td>1 job each</td>
+</tr>
+</tbody>
+</table></div>
+<p><a href="T10-serdes-signal-integrity.html">T10</a> goes deeper on PAM4.</p>
+<h2 id="3-core-concepts">3. Core concepts</h2>
+<h3 id="30-the-basics-in-plain-words">3.0 The basics in plain words</h3>
+<ul>
+<li><strong>Why serial?</strong> Many parallel wires can't stay aligned at high speed. A serial lane sends one stream per direction on a pair of wires, and the receiver recovers the clock from the data itself.</li>
+<li><strong>A lane</strong> is one pair out and one pair back. <strong>x16</strong> means 16 lanes working together.</li>
+<li><strong>The board is the enemy.</strong> Copper loses more signal at higher frequency, so bits smear into each other.</li>
+<li><strong>Equalization</strong> undoes that smear: the sender shapes the signal, and the receiver cleans it up.</li>
+<li><strong>Training</strong> is the conversation where both ends agree on speed, width and equalizer settings.</li>
+<li><strong>NRZ</strong> sends 1 bit per symbol with 2 levels. <strong>PAM4</strong> sends 2 bits with 4 levels, so the gaps between levels are a third as tall and noise matters more.</li>
+</ul>
+<h3 id="31-pcie-layers">3.1 PCIe layers</h3>
+<pre><code> Software        reads and writes, drivers, config space
+ ─────────────────────────────────────────────────────────
+ Transaction     TLPs: MemRd, MemWr, Cfg, Completion; flow-control credits
+ Data link       sequence number + LCRC, ACK/NAK, replay buffer
+ Physical        LTSSM, lane alignment, encoding, equalization, SerDes</code></pre>
+<p>If a bit is hit, the data link layer rejects the packet and asks for it again. The application sees only a delay. That is why a bad link can look like a slow one.</p>
+<h3 id="32-speeds">3.2 Speeds</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Gen</th>
+<th>GT/s</th>
+<th>Signalling</th>
+<th>Encoding</th>
+<th>x16, each way</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>1</td>
+<td>2.5</td>
+<td>NRZ</td>
+<td>8b/10b</td>
+<td>4 GB/s</td>
+</tr>
+<tr class="even">
+<td>2</td>
+<td>5</td>
+<td>NRZ</td>
+<td>8b/10b</td>
+<td>8 GB/s</td>
+</tr>
+<tr class="odd">
+<td>3</td>
+<td>8</td>
+<td>NRZ</td>
+<td>128b/130b</td>
+<td>15.8 GB/s</td>
+</tr>
+<tr class="even">
+<td>4</td>
+<td>16</td>
+<td>NRZ</td>
+<td>128b/130b</td>
+<td>31.5 GB/s</td>
+</tr>
+<tr class="odd">
+<td>5</td>
+<td>32</td>
+<td>NRZ</td>
+<td>128b/130b</td>
+<td>63 GB/s</td>
+</tr>
+<tr class="even">
+<td>6</td>
+<td>64</td>
+<td>PAM4</td>
+<td>FLIT + FEC</td>
+<td>about 128 GB/s raw</td>
+</tr>
+<tr class="odd">
+<td>7</td>
+<td>128</td>
+<td>PAM4</td>
+<td>FLIT + FEC</td>
+<td>about 256 GB/s raw</td>
+</tr>
+</tbody>
+</table></div>
+<p>Bandwidth for Gen1–5 is my calculation after encoding and before packet overhead. <strong>Status in Dec 2026:</strong> PCIe 7.0 was released <a href="https://www.tweaktown.com/news/105697/pci-sig-releases-pcie-7-0-specs-up-to-128gt-transfers-next-gen-8-in-the-works/index.html">on June 11, 2025</a>. PCIe 8.0 (256 GT/s) reached draft 0.5 in <a href="https://www.servethehome.com/pci-sig-pcie-8-0-specification-draft-0-5-released/">May 2026</a>, with the full specification planned for 2028.</p>
+<p><strong>Gen6 FLIT:</strong> 256 bytes = 236 for packets + 6 for link messages + 8 CRC + 6 ECC. FEC fixes small errors, CRC catches the rest, and the FLIT is replayed (<a href="https://www.synopsys.com/blogs/chip-design/pcie-6-verifaction-fec-crc.html">Synopsys</a>).</p>
+<h3 id="33-ltssm-how-a-link-trains">3.3 LTSSM: how a link trains</h3>
+<pre><code> Detect ──&gt; Polling ──&gt; Configuration ──&gt; L0 &lt;────────┐
+   ^           │              │            │           │
+   └───────────┴── timeout ───┘            v           │
+                                        Recovery ──────┘
+                                 (retrain, change speed, equalize)
+ Also: L0s, L1, L2 (low power), Hot Reset, Disabled, Loopback; L0p from Gen6</code></pre>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>State</th>
+<th>What happens</th>
+<th>If it's stuck here</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Detect</td>
+<td>Senses a receiver on each lane</td>
+<td>No power, no reset release, open lane, bad seating</td>
+</tr>
+<tr class="even">
+<td>Polling</td>
+<td>Bit and symbol lock with TS1/TS2 ordered sets</td>
+<td>Reference clock, polarity, very poor signal</td>
+</tr>
+<tr class="odd">
+<td>Configuration</td>
+<td>Agrees link width and lane numbers</td>
+<td>Bad lane, wrong bifurcation or lane order</td>
+</tr>
+<tr class="even">
+<td>L0</td>
+<td>Normal traffic</td>
+<td></td>
+</tr>
+<tr class="odd">
+<td>Recovery</td>
+<td>Re-locks, changes speed, equalizes</td>
+<td>Marginal signal or failed equalization</td>
+</tr>
+</tbody>
+</table></div>
+<p>A speed change starts when one side sets the speed-change bit in its TS1s. Both sides then go electrically idle, switch rate and retrain in Recovery before returning to L0 (<a href="https://dev.to/ripan030/understanding-pcie-link-training-165i">walk-through</a>).</p>
+<p><strong>Equalization (8 GT/s and up)</strong> (<a href="https://intel.com/content/www/us/en/docs/programmable/683617/21-1/phy-ip-core-for-pcie-pipe-link-equalization.html">Intel</a>):</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Phase</th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>0</td>
+<td>Root Port sends starting presets, Endpoint applies them. Target BER below 1E-4</td>
+</tr>
+<tr class="even">
+<td>1</td>
+<td>Both sides exchange full-swing (FS) and low-frequency (LF) limits</td>
+</tr>
+<tr class="odd">
+<td>2</td>
+<td>Endpoint asks the <strong>Root Port</strong> to adjust its transmitter, until BER is below 1E-12</td>
+</tr>
+<tr class="even">
+<td>3</td>
+<td>Root Port asks the <strong>Endpoint</strong> to adjust its transmitter</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>The BER figures are from an Intel Gen3 PHY guide. Gen6 and later use different targets because FEC is always on.</em></p>
+<h3 id="34-enumeration-and-config-space">3.4 Enumeration and config space</h3>
+<ol type="1">
+<li>Software reads the Vendor ID at each bus/device/function. All ones means nothing answered.</li>
+<li>It assigns bus numbers to bridges and walks down the tree.</li>
+<li>It writes all ones to each <strong>BAR</strong> and reads back to learn the size, then assigns an address.</li>
+<li>It enables memory access and bus mastering, and the driver loads.</li>
+</ol>
+<p>Each function has 256 bytes of basic config space and 4 KB in total with extended space, where <strong>AER</strong> lives. The link must be in L0 before any of this works, so <strong>"not found" has two very different causes:</strong> the link never trained, or it trained and the device didn't answer.</p>
+<p><strong>AER classes</strong> (<a href="https://docs.kernel.org/7.0/PCI/pcieaer-howto.html">Linux kernel docs</a>): <em>correctable</em> errors are fixed by hardware with no data loss. <em>Non-fatal</em> errors spoil a transaction, but the link still works. <em>Fatal</em> errors make the link itself unreliable.</p>
+<h3 id="35-ethernet">3.5 Ethernet</h3>
+<pre><code> Auto-negotiation  ──&gt;  Link training  ──&gt;  PCS lock / FEC align  ──&gt;  Link up
+ slow, lane 0           full rate, every lane</code></pre>
+<ul>
+<li><strong>Auto-negotiation</strong> agrees on speed and FEC. <strong>Link training</strong> lets each side ask its partner to adjust transmit taps while a PRBS pattern measures the result (<a href="https://cdn.teledynelecroy.com/files/whitepapers/an-lt-testing-for-112g-serdes.pdf">Teledyne LeCroy</a>).</li>
+<li><strong>KP4 FEC, RS(544,514):</strong> 10-bit symbols, corrects up to 15 wrong symbols per codeword (<a href="https://www.viavisolutions.com/en-uk/literature/test-and-validate-fec-implementations-white-paper-en.pdf">Viavi</a>).</li>
+<li><strong>Why pre-FEC matters:</strong> with random errors at BER 2.4E-4 (a commonly quoted limit), a codeword has about 1.3 wrong bits on average and fails about once in 1E12. That is my calculation. Real errors come in bursts, so watch the histogram of symbols corrected per codeword. A long tail means trouble is close.</li>
+<li><strong>New in Dec 2026:</strong> IEEE 802.3dj-2026 was approved <a href="https://convergedigest.com/ieee-approves-802-3dj-2026-standard-for-200g-per-lane-signaling-and-1-6-terabit-ethernet/">on December 9</a>. It covers 200 Gb/s per lane and up to 1.6 Tb/s, and adds an inner Hamming(128,120) code for longer reaches.</li>
+</ul>
+<p><strong>PCIe and Ethernet compared</strong></p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th></th>
+<th>PCIe</th>
+<th>Ethernet</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Lost data</td>
+<td>Retried by the link</td>
+<td>Dropped; a higher layer resends</td>
+</tr>
+<tr class="even">
+<td>Topology</td>
+<td>Tree with one root</td>
+<td>Any network of switches</td>
+</tr>
+<tr class="odd">
+<td>Tuning</td>
+<td>LTSSM equalization</td>
+<td>Auto-negotiation and link training</td>
+</tr>
+<tr class="even">
+<td>First health check</td>
+<td>AER, replay counts, LnkSta</td>
+<td>Pre-FEC BER, FEC histogram</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="36-links-between-gpus-xe-link-and-nvlink">3.6 Links between GPUs: Xe Link and NVLink</h3>
+<p>Both are <strong>scale-up</strong> links: they join accelerators directly, without going through the host CPU. Compared with PCIe, they trade openness for more bandwidth and direct memory access between GPUs.</p>
+<ul>
+<li><strong>Xe Link</strong> is Intel's GPU-to-GPU link. A two-stack Data Center GPU Max has 16 Xe Links, which Intel calls a high-speed coherent fabric (<a href="https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2025-0/intel-xe-gpu-architecture.html">Intel</a>).</li>
+<li><strong>NVLink</strong> is NVIDIA's. Per-GPU bandwidth is 1,800 GB/s in generation 5 (Blackwell, 18 links) and 3,600 GB/s in generation 6 (Rubin, 36 links) (<a href="https://www.nvidia.com/en-us/data-center/nvlink.md">NVIDIA</a>). Useful before a call with NVIDIA #1 or #2.</li>
+</ul>
+<p><strong>How to validate one:</strong> same method as PCIe. Check training on every link, error and replay counters, bandwidth per link against the target, then all links at once under real collective traffic, where heat and power noise are worst.</p>
+<h3 id="37-the-others-one-paragraph-each">3.7 The others, one paragraph each</h3>
+<ul>
+<li><strong>CXL</strong> runs on the PCIe physical layer and adds cache and memory protocols (CXL.io, CXL.cache, CXL.mem). CXL 4.0, <a href="https://www.businesswire.com/news/home/20251118275848/en/CXL-Consortium-Releases-the-Compute-Express-Link-4.0-Specification-Increasing-Speed-and-Bandwidth">November 2025</a>, doubled the rate to 128 GT/s and allows up to four retimers. Debug PCIe training first.</li>
+<li><strong>UCIe</strong> joins chiplets inside one package. The wires are very short, so there is little loss but no place to put a probe. You rely on built-in test. UCIe 3.0 reaches <a href="https://www.businesswire.com/news/home/20250805909613/en/UCIe-Consortium-Introduces-3.0-Specification-With-64-GTs-Performance-and-Enhanced-Manageability">64 GT/s and adds runtime recalibration</a>.</li>
+<li><strong>InfiniBand</strong> is a low-latency network with credit-based flow control and RDMA. XDR gives <a href="https://convergedigest.com/infiniband-1-8-spec-brings-200gb-s-per-lane-speed-scalability-for-rdma-fabrics/">about 200 Gb/s per lane, 800 Gb/s on four lanes</a>.</li>
+<li><strong>USB4 version 2.0</strong> runs <a href="https://www.keysight.com/blogs/tech/bench/2022/11/08/usb-80gbps-whats-new-in-usb4-version-2">80 Gb/s using PAM3</a>, or 120/40 Gb/s in asymmetric mode.</li>
+<li><strong>MIPI M-PHY</strong> connects phone storage (UFS). Version 6.0 reaches <a href="https://www.mipi.org/press-releases/mipi-releases-unipro-v3-and-mphy-v6-accelerating-jedec-ufs-performance-for-edge-ai-in-mobile-pc-automotive">46.694 Gb/s per lane</a>.</li>
+<li><strong>Automotive Ethernet</strong> (Infineon #13): 802.3ch gives 2.5, 5 and 10 Gb/s over one shielded pair, both ways. 802.3dm is asymmetric, for cameras: fast one way, slow the other. In July 2026 it was still a draft (D2.1), with the final ballot stage planned <a href="https://www.ieee802.org/3/minutes/jul26/802d3dm_TF_close_report.pdf">into 2027</a>.</li>
+<li><strong>OIF CEI</strong> (Ayar Labs #17) defines the electrical lanes that other standards build on, by reach: XSR, VSR, MR, LR. CEI 5.0 covers <a href="https://www.businesswire.com/news/home/20220608005208/en/OIF-Releases-Common-Electrical-IO-CEI-5.0-Implementation-Agreement-Reinforcing-Leadership-in-Next-Generation-Channel-Definition">112 Gb/s</a>, and CEI 6.0 added <a href="https://www.businesswire.com/news/home/20260826856857/en/">224 Gb/s medium and long reach</a>.</li>
+</ul>
+<h3 id="38-retimer-or-redriver">3.8 Retimer or redriver?</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th></th>
+<th>Redriver</th>
+<th>Retimer</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Does</td>
+<td>Amplifies and equalizes</td>
+<td>Recovers the data and sends a fresh copy</td>
+</tr>
+<tr class="even">
+<td>Protocol</td>
+<td>Unaware</td>
+<td>Takes part in link training</td>
+</tr>
+<tr class="odd">
+<td>Random jitter</td>
+<td>Passes on, adds a little</td>
+<td>Reset</td>
+</tr>
+<tr class="even">
+<td>Power and latency</td>
+<td>Lower</td>
+<td>Higher</td>
+</tr>
+<tr class="odd">
+<td>Link</td>
+<td>One long electrical path</td>
+<td>Two separate segments</td>
+</tr>
+</tbody>
+</table></div>
+<p>Source: <a href="https://www.asteralabs.com/insights/pci-express-retimers-vs-redrivers-an-eye-popping-difference/">Astera Labs</a>, who sell retimers. In debug, a retimer means two links to check, not one.</p>
+<h2 id="4-how-a-validation-engineer-uses-it">4. How a validation engineer uses it</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Stage</th>
+<th>Work</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Bring-up</td>
+<td>Get to L0 at 2.5 GT/s, x1 if needed, then add width and speed</td>
+</tr>
+<tr class="even">
+<td>Functional</td>
+<td>Enumeration, BARs, DMA, interrupts, resets, power states</td>
+</tr>
+<tr class="odd">
+<td>Electrical</td>
+<td>Eye or lane margin on every lane across voltage, temperature and boards</td>
+</tr>
+<tr class="even">
+<td>Stress</td>
+<td>Thousands of retrains, resets and speed changes, plus full traffic when hot</td>
+</tr>
+<tr class="odd">
+<td>Interoperability</td>
+<td>Many hosts, switches, cables and devices</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>How long is a BER test?</strong> At 32 GT/s, 3E12 bits takes about 94 seconds per lane for 1E-12 at 95% confidence, with zero errors.</p>
+<p><strong>Scenario: Gen5 x16 on one board, Gen3 on another (illustrative)</strong></p>
+<ol type="1">
+<li><strong>Read both ends.</strong> <code>LnkCap</code> says 32 GT/s x16 on both boards. <code>LnkSta</code> says 8 GT/s on board B.</li>
+<li><strong>Swap the card.</strong> The problem stays with board B, so look at the channel or host, not the chip.</li>
+<li><strong>Read the LTSSM log.</strong> It reaches 32 GT/s, falls into Recovery after equalization, and steps down.</li>
+<li><strong>Margin each lane at 16 GT/s.</strong> Lane 11 has about half the margin of the others.</li>
+<li><strong>Compare layouts.</strong> Lane 11 has a longer via stub on board B. A TDR shows the impedance dip there.</li>
+<li><strong>Prove it.</strong> Force a stronger preset on lane 11: it holds 32 GT/s with less margin. A reworked board trains cleanly.</li>
+<li><strong>Write it up:</strong> cause, how many boards are affected, the workaround, and a new margin limit for board acceptance.</li>
+</ol>
+<h2 id="5-common-failures--how-theyre-debugged">5. Common failures &amp; how they're debugged</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Symptom</th>
+<th>Likely causes</th>
+<th>Steps</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Device not found</td>
+<td>Never trained, or no config response</td>
+<td>Check LTSSM state <strong>first</strong>, then power, PERST#, reference clock</td>
+</tr>
+<tr class="even">
+<td>Trains at lower speed</td>
+<td>Channel loss, equalization, capability limits</td>
+<td><code>LnkCap</code> against <code>LnkSta</code>, equalization status bits, lane margin</td>
+</tr>
+<tr class="odd">
+<td>Trains at x8, not x16</td>
+<td>One bad lane, dirty connector, bifurcation setting</td>
+<td>Per-lane detect status, reseat, swap slot</td>
+</tr>
+<tr class="even">
+<td>Correctable errors climb</td>
+<td>Low margin, noise, jitter</td>
+<td>Rate against temperature and traffic, per-lane errors</td>
+</tr>
+<tr class="odd">
+<td>Drops to Recovery now and then</td>
+<td>Droop, crosstalk, clock jitter</td>
+<td>Line up timestamps with power and workload</td>
+</tr>
+<tr class="even">
+<td>Completion timeout</td>
+<td>Device hung, lost credits, bad address</td>
+<td>Protocol analyzer: find the request with no answer</td>
+</tr>
+<tr class="odd">
+<td>Low throughput, link is fine</td>
+<td>Small payload size, few tags, NUMA placement</td>
+<td>Compare max payload and read request, check credits</td>
+</tr>
+<tr class="even">
+<td>Works cold, fails hot</td>
+<td>Equalization chosen when cold no longer fits</td>
+<td>Retrain hot, compare chosen settings</td>
+</tr>
+<tr class="odd">
+<td>Ethernet flaps, post-FEC is clean</td>
+<td>Bursts beyond FEC</td>
+<td>FEC histogram, pre-FEC per lane, swap cable</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Useful commands</strong></p>
+<pre class="bash"><code>sudo lspci -vv -s 01:00.0 | grep -E &quot;LnkCap|LnkSta|CESta|UESta&quot;   # link and error status
+cat /sys/bus/pci/devices/0000:01:00.0/current_link_speed
+dmesg | grep -iE &quot;pcie|aer&quot;                                       # error reports
+echo 1 | sudo tee /sys/bus/pci/devices/0000:01:00.0/remove        # detaches the device!
+echo 1 | sudo tee /sys/bus/pci/rescan</code></pre>
+<p>Never remove a disk or network device you depend on. The remove and rescan files are described in the <a href="https://kernel.org/doc/Documentation/ABI/testing/sysfs-bus-pci">kernel's sysfs notes</a>.</p>
+<h2 id="6-key-terms-glossary">6. Key terms glossary</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Term</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Root Port</td>
+<td>Host-side end of a PCIe link</td>
+</tr>
+<tr class="even">
+<td>Endpoint</td>
+<td>Device at the far end</td>
+</tr>
+<tr class="odd">
+<td>TLP, DLLP</td>
+<td>Transaction packet, link-management packet</td>
+</tr>
+<tr class="even">
+<td>LTSSM</td>
+<td>State machine that trains and manages the link</td>
+</tr>
+<tr class="odd">
+<td>TS1, TS2</td>
+<td>Training sequences the two ends exchange</td>
+</tr>
+<tr class="even">
+<td>Ordered set</td>
+<td>Special pattern used by the physical layer</td>
+</tr>
+<tr class="odd">
+<td>Preset</td>
+<td>Numbered starting setting for the transmitter equalizer</td>
+</tr>
+<tr class="even">
+<td>FS, LF</td>
+<td>Limits that bound the transmitter coefficients</td>
+</tr>
+<tr class="odd">
+<td>BAR</td>
+<td>Register that says how much address space a device needs</td>
+</tr>
+<tr class="even">
+<td>PERST#</td>
+<td>PCIe reset signal, active low</td>
+</tr>
+<tr class="odd">
+<td>AER</td>
+<td>Advanced Error Reporting</td>
+</tr>
+<tr class="even">
+<td>Replay</td>
+<td>Sending packets again after a NAK or timeout</td>
+</tr>
+<tr class="odd">
+<td>Credit</td>
+<td>Permission to send, given by the receiver's free space</td>
+</tr>
+<tr class="even">
+<td>Lane margining</td>
+<td>Built-in test of how far the sampling point can move</td>
+</tr>
+<tr class="odd">
+<td>FLIT</td>
+<td>Fixed-size block used from PCIe 6</td>
+</tr>
+<tr class="even">
+<td>FEC</td>
+<td>Forward error correction</td>
+</tr>
+<tr class="odd">
+<td>Pre-FEC BER</td>
+<td>Error rate before correction</td>
+</tr>
+<tr class="even">
+<td>NRZ, PAM4</td>
+<td>2-level and 4-level signalling</td>
+</tr>
+<tr class="odd">
+<td>CDR</td>
+<td>Clock and data recovery</td>
+</tr>
+<tr class="even">
+<td>CTLE, DFE</td>
+<td>Receiver equalizers</td>
+</tr>
+<tr class="odd">
+<td>PRBS</td>
+<td>Known pseudo-random pattern for bit error tests</td>
+</tr>
+<tr class="even">
+<td>Bifurcation</td>
+<td>Splitting x16 into smaller links</td>
+</tr>
+<tr class="odd">
+<td>RDMA</td>
+<td>Direct access to another machine's memory</td>
+</tr>
+<tr class="even">
+<td>Scale-up, scale-out</td>
+<td>Joining GPUs as one system, joining systems over a network</td>
+</tr>
+<tr class="odd">
+<td>Die-to-die</td>
+<td>Link between chiplets in one package</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="7-hands-on-practice">7. Hands-on practice</h2>
+<ul class="task-list">
+<li><p><label><input type="checkbox" /><strong>Exercise 1: read a real link</strong> (20 minutes, any Linux PC)</label></p>
+<ol type="1">
+<li>Run <code>sudo lspci -vv</code> and find a graphics card, SSD or network card.</li>
+<li>Write down <code>LnkCap</code> and <code>LnkSta</code>. Explain any difference. Many devices slow the link when idle, so check again under load.</li>
+<li>Find the AER section and list which counters are not zero.</li>
+</ol></li>
+<li><p><label><input type="checkbox" /><strong>Exercise 2: build a PCIe tree in QEMU</strong> (30 minutes, no hardware). I ran this on QEMU 8.2.2.</label></p>
+<ol type="1">
+<li>Install QEMU, then start a machine with a root port and QEMU's teaching device:</li>
+</ol></li>
+</ul>
+<pre class="bash"><code>qemu-system-x86_64 -M q35 -m 256 -display none -monitor stdio \
+  -device pcie-root-port,id=rp1,chassis=1 -device edu,bus=rp1</code></pre>
+<ol start="2" type="1">
+<li>Wait a few seconds for the firmware to enumerate, then type <code>info pci</code>. Find the bridge, its secondary bus number, and device <code>1234:11e8</code> behind it.</li>
+<li>Note BAR0 of that device. Mine was <code>0xfe800000</code>.</li>
+<li>Type <code>xp /1xw 0xfe800000</code> with your own address. You should read <code>0x010000ed</code>, the device's ID register (<a href="https://qemu.readthedocs.io/en/master/specs/edu.html">register map</a>).</li>
+<li>Explain aloud how that address got there. That is enumeration. <em>QEMU has no physical layer, so this doesn't teach training.</em></li>
+</ol>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 3: parse an LTSSM log</strong> (30 minutes, Python)</label>
+<ol type="1">
+<li>Run the code. It should report one downgrade, from 32 to 16 GT/s at 9.899 s.</li>
+<li>Add a width downgrade to the log, and extend the check to catch it.</li>
+<li>Add the time spent in each Recovery visit. Long visits suggest equalization, not a quick re-lock.</li>
+</ol></li>
+</ul>
+<pre class="python"><code>import re
+from collections import Counter
+
+LOG = &quot;&quot;&quot;\
+[  0.000] LTSSM Detect
+[  0.012] LTSSM Polling
+[  0.019] LTSSM Configuration
+[  0.021] LTSSM L0 speed=2.5 width=16
+[  0.022] LTSSM Recovery
+[  0.047] LTSSM L0 speed=32.0 width=16
+[  4.310] LTSSM Recovery
+[  4.311] LTSSM L0 speed=32.0 width=16
+[  9.874] LTSSM Recovery
+[  9.899] LTSSM L0 speed=16.0 width=16
+&quot;&quot;&quot;
+PATTERN = re.compile(r&quot;\[\s*([\d.]+)\] LTSSM (\w+)(?: speed=([\d.]+) width=(\d+))?&quot;)
+events = [m.groups() for m in map(PATTERN.match, LOG.splitlines()) if m]
+
+print(&quot;visits:&quot;, dict(Counter(e[1] for e in events)))
+links = [(float(t), float(s), int(w)) for t, state, s, w in events if state == &quot;L0&quot;]
+best = max(speed for _, speed, _ in links)
+for t, speed, width in links:
+    if t &gt; 1 and speed &lt; best:
+        print(f&quot;DOWNGRADE at {t}s: {best} -&gt; {speed} GT/s x{width}&quot;)</code></pre>
+<h2 id="8-interview-questions">8. Interview questions</h2>
+<h3 id="theory">Theory</h3>
+<p><strong>1. Walk me from power-on to the first memory read.</strong>
+Power and reference clock are stable, PERST# is released, the LTSSM goes through Detect, Polling and Configuration to L0 at 2.5 GT/s, then up to full speed through Recovery. Software enumerates, assigns BARs and enables the device. The driver then issues a read, and the device returns a completion.</p>
+<p><strong>2. Why does a link start at 2.5 GT/s?</strong>
+Every device supports it, and it needs little equalization. It gives a dependable channel on which to agree on higher speeds and send presets.</p>
+<p><strong>3. Explain the equalization phases.</strong>
+Phase 0 delivers starting presets. Phase 1 exchanges limits. In Phase 2 the Endpoint tunes the Root Port's transmitter, and in Phase 3 the reverse. The receiver makes the requests because only it sees the signal after the channel.</p>
+<p><strong>4. What changed at Gen6, and why?</strong>
+Doubling NRZ again would double the frequency and the loss. PAM4 keeps the same symbol rate as Gen5 and sends two bits per symbol. The smaller eyes raise the error rate, so FEC became necessary. FEC needs fixed-size blocks, which led to FLITs.</p>
+<p><strong>5. How does PCIe guarantee delivery?</strong>
+Each TLP carries a sequence number and LCRC. The receiver sends ACK or NAK, and the sender keeps a copy until it is acknowledged. Repeated failures trigger retraining.</p>
+<p><strong>6. What is flow control, and what happens if credits leak?</strong>
+The receiver advertises buffer space for each traffic type, and the sender spends credits. If credits are never returned, traffic slows and then stops, with no bit errors on the link.</p>
+<p><strong>7. Retimer or redriver?</strong>
+A redriver amplifies and equalizes, so it can't remove random jitter. A retimer recovers the data, resets the jitter budget and takes part in training, at the cost of power and latency.</p>
+<p><strong>8. Post-FEC BER is zero. Is the link healthy?</strong>
+Not proven. Check pre-FEC BER and how many symbols are corrected per codeword. If some codewords need 13 or 14 of the 15 available corrections, small changes will cause frame loss.</p>
+<p><strong>9. How long do you test to prove 1E-15 at 32 GT/s?</strong>
+3E15 bits take about 26 hours on one lane with zero errors at 95% confidence. In practice, run lanes in parallel, or measure margin and extrapolate, and say that you did.</p>
+<h3 id="scenario">Scenario</h3>
+<p><strong>10. The device isn't in <code>lspci</code>. First five minutes?</strong>
+Read the LTSSM state from the Root Port. If it's in Detect, check power, PERST#, reference clock and seating. If it cycles in Polling, check clock and signal. If it's in L0, the link is fine, so look at config response, firmware readiness and bus numbering.</p>
+<p><strong>11. Correctable errors double when the GPU is at full load.</strong>
+Load brings heat and supply noise. Hold the traffic pattern fixed and heat the chip, then hold temperature and change the activity. Look at which lanes are affected. All lanes suggests a shared clock or supply. One lane suggests its channel.</p>
+<p><strong>12. One host in ten trains at x8.</strong>
+Swap card and host. If it follows the host, compare board revision, BIOS and slot. Read which lanes failed to detect. The lower eight failing together suggests bifurcation or routing, and one random lane suggests contact or solder.</p>
+<p><strong>13. GPU-to-GPU link errors rise only during multi-GPU traffic. Link or software?</strong>
+Run a plain PRBS or loopback test on all links at the same time. If errors appear, it's physical: heat, power or crosstalk from many active links. If it's clean, replay the collective pattern and look at retries, congestion and routing. This suits the Xe Link log work.</p>
+<p><strong>14. A customer sees link flaps that you can't reproduce.</strong>
+Ask for the logs, topology, firmware versions, cable type and temperature. Copy their setup as closely as possible, then stress what differs. Meanwhile, give them a logging build that captures the state history at each flap.</p>
+<p><strong>15. Throughput is 60% of target and there are no errors.</strong>
+Check speed and width, then payload size, read request size, outstanding tags and credits. An analyzer trace shows idle gaps: gaps after requests mean too few tags or long latency, and small packets mean overhead.</p>
+<p><strong>16. A Gen5 x16 card trains to Gen5 on one board but falls back to Gen3 on another. How do you find out why?</strong>
+Confirm with <code>LnkCap</code> and <code>LnkSta</code> at both ends, and check that nobody capped the speed in BIOS. Swap the card: if the problem stays with the board, look at the channel. Read the LTSSM history to see whether 32 GT/s was tried and failed, or was never tried. Tried and failed points to equalization or loss. Never tried points to settings or advertised capability. Then margin each lane at a speed that works, compare the weak lane with the good board, and prove the cause by fixing it. Section 4 works through a full example.</p>
+<h2 id="9-self-check-quiz">9. Self-check quiz</h2>
+<ol type="1">
+<li>Which state handles speed changes?</li>
+<li>What does Vendor ID 0xFFFF mean?</li>
+<li>Which end asks for changes in equalization Phase 2?</li>
+<li>How many bits per symbol does PAM4 carry?</li>
+<li>Which two fields show a downgraded link?</li>
+<li>Which AER class means that no data was lost?</li>
+<li>How many wrong symbols can RS(544,514) correct?</li>
+<li>Does a redriver take part in link training?</li>
+<li>What physical layer does CXL use?</li>
+<li>Zero errors in 3E12 bits: what can you claim?</li>
+</ol>
+<details>
+<summary>Answers</summary>
+
+<ol type="1">
+<li>Recovery.</li>
+<li>No device answered.</li>
+<li>The Endpoint, about the Root Port's transmitter.</li>
+<li>Two.</li>
+<li><code>LnkCap</code> and <code>LnkSta</code>.</li>
+<li>Correctable.</li>
+<li>15 per codeword.</li>
+<li>No.</li>
+<li>PCIe's.</li>
+<li>BER is at or below 1E-12 with about 95% confidence.</li>
+</ol>
+</details>
+
+<h2 id="10-resources">10. Resources</h2>
+<ul>
+<li><a href="https://docs.kernel.org/7.0/PCI/pcieaer-howto.html">Linux PCIe AER guide</a>. Free. Read this first for error handling.</li>
+<li><a href="https://intel.com/content/www/us/en/docs/programmable/683617/21-1/phy-ip-core-for-pcie-pipe-link-equalization.html">Intel's link equalization page</a>. Free, clear on the four phases.</li>
+<li><a href="https://cdn.teledynelecroy.com/files/whitepapers/an-lt-testing-for-112g-serdes.pdf">Teledyne LeCroy on 112G training</a>. Free PDF.</li>
+<li><a href="https://graniteriverlabs.com/en-us/technical-blog/pcie-electrical-link-protocol-design-test">PCIe compliance testing overview</a>, Granite River Labs. Free.</li>
+<li>PCI Express Base Specification. Members of PCI-SIG only; ask whether your employer is a member.</li>
+<li>IEEE 802.3. Older editions have been free through the IEEE GET program, from memory, so check.</li>
+<li><em>PCI Express Technology</em>, MindShare. The standard book, covering up to Gen3. From memory.</li>
+</ul>
+<p><em>Statements without a link are standard engineering knowledge that I did not check against the specifications, which are mostly member-only. Checked Dec 25, 2026.</em></p>
+<p class="next"><a href="../index.html#guides">All study guides</a><a href="../technical-interview-questions.html">Practice questions</a></p>
+</main></body>
+</html>

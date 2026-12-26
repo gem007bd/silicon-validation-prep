@@ -1,0 +1,792 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>T11 ��� Memory subsystems</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body><main>
+<p class="home"><a href="../index.html">All study pages</a></p>
+<h1 id="t11--memory-subsystems">T11 — Memory subsystems</h1>
+<blockquote>
+<p><strong>Covers:</strong> DDR/LPDDR, HBM, SRAM, memory training &amp; testing, JEDEC timing &amp; worst-case latency</p>
+</blockquote>
+<hr />
+<h2 id="1-cheat-sheet">1. Cheat sheet</h2>
+<blockquote>
+<p><strong>About 4 to 5 hours in all.</strong> First sitting: sections 1 and 3.0 to 3.3. Second: 3.4 to 3.8 and section 5. Third: the questions and exercise 1.</p>
+</blockquote>
+<ol type="1">
+<li><strong>DRAM stores a bit as charge on a capacitor.</strong> It leaks, so it must be refreshed. <strong>SRAM</strong> holds a bit in a latch: faster, bigger, no refresh.</li>
+<li><strong>Three access cases:</strong> row hit (fast), empty bank (medium), row conflict (slow, because the old row must be closed first).</li>
+<li><strong>tRCD</strong> opens a row, <strong>CL</strong> reads a column, <strong>tRP</strong> closes the row.</li>
+<li><strong>Refresh blocks the memory</strong> for tRFC, about every tREFI. It's a main cause of worst-case latency.</li>
+<li><strong>DDR5</strong> splits each module into two 32-bit subchannels, uses burst length 16 and adds on-die ECC.</li>
+<li><strong>HBM</strong> is wide and slow per pin: 1,024 bits at 3.6 Gb/s gives about 460 GB/s per HBM2E stack.</li>
+<li><strong>Training</strong> finds the best sampling point for each group of signals. It is only valid near the conditions where it ran.</li>
+<li><strong>On-die ECC hides errors.</strong> System ECC reports them. Don't confuse the two.</li>
+<li><strong>Classify errors by pattern:</strong> pin, byte lane, row, column, bank or whole device. The pattern points to the cause.</li>
+<li><strong>Hot is the hard corner for retention,</strong> because leakage grows with temperature.</li>
+</ol>
+<h2 id="2-why-it-matters">2. Why it matters</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Topic</th>
+<th>Jobs (from <a href="../index.html#jobs">the 21 jobs</a>)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>HBM</td>
+<td>5: Google #5 and #9, Etched #16, SambaNova #18, Annapurna Labs #21</td>
+</tr>
+<tr class="even">
+<td>DDR</td>
+<td>2: Intel #4, Etched #16</td>
+</tr>
+<tr class="odd">
+<td>SRAM</td>
+<td>1: Google #9</td>
+</tr>
+</tbody>
+</table></div>
+<p>Every AI chip on the list depends on memory bandwidth, so HBM is worth more than its count suggests.</p>
+<h2 id="3-core-concepts">3. Core concepts</h2>
+<h3 id="30-the-basics-in-plain-words">3.0 The basics in plain words</h3>
+<ul>
+<li><strong>DRAM is like a filing cabinet.</strong> You pull out one drawer (a <strong>row</strong>) onto the desk (the <strong>row buffer</strong>), then read folders (<strong>columns</strong>) from it. Another folder in the same drawer is quick. A different drawer means putting the first one back.</li>
+<li><strong>A bank</strong> is one cabinet with its own desk. Many banks let you work on several drawers at once.</li>
+<li><strong>Refresh</strong> is rewriting every drawer before the ink fades.</li>
+<li><strong>The controller</strong> decides the order of requests. The <strong>PHY</strong> sends the electrical signals. The <strong>DRAM</strong> stores the data. A failure can be in any of them.</li>
+<li><strong>Bandwidth</strong> is how much per second. <strong>Latency</strong> is how long one request waits. You can have plenty of one and little of the other.</li>
+</ul>
+<h3 id="31-how-a-dram-read-works">3.1 How a DRAM read works</h3>
+<pre><code> ACTIVATE row ──tRCD──&gt; READ column ──CL──&gt; data burst ──&gt; PRECHARGE ──tRP──&gt; bank ready
+ └──────────────── tRAS (minimum time open) ───────────────┘
+ └──────────────────────────── tRC = tRAS + tRP ─────────────────────────────┘</code></pre>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Case</th>
+<th>Commands</th>
+<th>Example cost</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Row hit</td>
+<td>READ</td>
+<td>CL = 20 ns</td>
+</tr>
+<tr class="even">
+<td>Bank empty</td>
+<td>ACT, READ</td>
+<td>tRCD + CL = 40 ns</td>
+</tr>
+<tr class="odd">
+<td>Row conflict</td>
+<td>PRE, ACT, READ</td>
+<td>tRP + tRCD + CL = 60 ns</td>
+</tr>
+</tbody>
+</table></div>
+<p>The example values are from <a href="https://www.cse.iitk.ac.in/users/biswap/CS698Y/lectures/L16.pdf">an IIT Kanpur lecture</a>.</p>
+<h3 id="32-timing-parameters-worth-knowing">3.2 Timing parameters worth knowing</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Parameter</th>
+<th>Limits</th>
+<th>If violated</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>tRCD</td>
+<td>Time from opening a row to reading it</td>
+<td>Wrong data, weak bits first</td>
+</tr>
+<tr class="even">
+<td>CL</td>
+<td>Read command to data</td>
+<td>Data captured at the wrong time</td>
+</tr>
+<tr class="odd">
+<td>tRP</td>
+<td>Time to close a row</td>
+<td>Next row reads wrong</td>
+</tr>
+<tr class="even">
+<td>tRAS</td>
+<td>Minimum time a row stays open</td>
+<td>Cell not fully restored</td>
+</tr>
+<tr class="odd">
+<td>tCCD</td>
+<td>Gap between column commands</td>
+<td>Bus collision</td>
+</tr>
+<tr class="even">
+<td>tRRD, tFAW</td>
+<td>How often rows may open</td>
+<td>Supply droop inside the DRAM</td>
+</tr>
+<tr class="odd">
+<td>tWTR, tRTW</td>
+<td>Turning the bus between write and read</td>
+<td>Lost or mixed data</td>
+</tr>
+<tr class="even">
+<td>tRFC</td>
+<td>Time a refresh takes</td>
+<td>Command arrives during refresh</td>
+</tr>
+<tr class="odd">
+<td>tREFI</td>
+<td>Average gap between refreshes</td>
+<td>Cells leak: retention errors</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>How to test JEDEC compliance:</strong> check that the controller never breaks a limit, with assertions before silicon and a protocol analyzer or on-chip monitor after. Passing data tests isn't proof, because most parts work slightly outside the limits.</p>
+<h3 id="33-ddr4-ddr5-and-lpddr">3.3 DDR4, DDR5 and LPDDR</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th></th>
+<th>DDR4</th>
+<th>DDR5</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Module data width</td>
+<td>One 64-bit channel</td>
+<td>Two independent 32-bit subchannels</td>
+</tr>
+<tr class="even">
+<td>Burst length</td>
+<td>8</td>
+<td>16</td>
+</tr>
+<tr class="odd">
+<td>Bytes per access</td>
+<td>64</td>
+<td>64</td>
+</tr>
+<tr class="even">
+<td>Voltage</td>
+<td>1.2 V</td>
+<td>1.1 V</td>
+</tr>
+<tr class="odd">
+<td>On-die ECC</td>
+<td>No</td>
+<td>Yes, 8 bits per 128</td>
+</tr>
+<tr class="even">
+<td>Refresh window</td>
+<td>64 ms</td>
+<td>32 ms, and 16 ms above 85°C</td>
+</tr>
+<tr class="odd">
+<td>Refresh commands</td>
+<td>All banks</td>
+<td>All banks, or the same bank in each group</td>
+</tr>
+</tbody>
+</table></div>
+<p>Sources: <a href="https://www.synopsys.com/designware-ip/technical-bulletin/ddr5-features.html">Synopsys</a>, <a href="https://en.wikipedia.org/wiki/DDR5_SDRAM">Wikipedia</a>. Two subchannels let two requests run at once, and same-bank refresh lets other banks keep working.</p>
+<p><strong>LPDDR</strong> is for phones and low power, and increasingly for AI servers. LPDDR6 has two subchannels per die with 12 data lines each, plus on-die ECC and per-row activation counting (<a href="https://www.businesswire.com/news/home/20250709315796/en/JEDEC-Releases-New-LPDDR6-Standard-to-Enhance-Mobile-and-AI-Memory-Performance">JEDEC</a>). It matters most for mobile and laptop chip roles.</p>
+<h3 id="34-hbm">3.4 HBM</h3>
+<pre><code>      ┌──────── DRAM die ───────┐
+      ├──────── DRAM die ───────┤   joined by TSVs (vertical wires)
+      ├──────── DRAM die ───────┤
+      └─ base die (logic, PHY) ─┘   ┌──────── GPU / TPU ────────┐
+ ═══════════════ interposer: thousands of short, fine wires ══════════════
+ ─────────────────────────── package substrate ───────────────────────────</code></pre>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th></th>
+<th>HBM2E</th>
+<th>HBM3</th>
+<th>HBM4</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Interface width</td>
+<td>1,024</td>
+<td>1,024</td>
+<td>2,048</td>
+</tr>
+<tr class="even">
+<td>Rate per pin</td>
+<td>3.6 Gb/s</td>
+<td>6.4 Gb/s</td>
+<td>up to 8 Gb/s</td>
+</tr>
+<tr class="odd">
+<td>Bandwidth per stack</td>
+<td>about 460 GB/s</td>
+<td>about 819 GB/s</td>
+<td>up to 2 TB/s</td>
+</tr>
+<tr class="even">
+<td>Channels</td>
+<td>8 × 128-bit</td>
+<td>16 × 64-bit</td>
+<td>32</td>
+</tr>
+<tr class="odd">
+<td>Pseudo channels</td>
+<td>16</td>
+<td>32</td>
+<td>64</td>
+</tr>
+<tr class="even">
+<td>Reliability</td>
+<td>Sideband ECC</td>
+<td>On-die ECC is mandatory, plus ECC pins</td>
+<td>Adds directed refresh management</td>
+</tr>
+</tbody>
+</table></div>
+<p>Sources: <a href="https://www.synopsys.com/designware-ip/technical-bulletin/hbm3-ip-dwtb.html">Synopsys</a> and <a href="https://www.tomshardware.com/pc-components/ram/jedec-finalizes-hbm4-memory-standard-with-major-bandwidth-and-efficiency-upgrades">Tom's Hardware on HBM4</a>. Bandwidth is width × rate ÷ 8. These are the standards' figures, and products can run faster.</p>
+<p><strong>What makes HBM hard to validate:</strong></p>
+<ul>
+<li><strong>You can't probe it.</strong> Microbumps are 20 to 25 µm wide, so you depend on built-in self-test and monitors (<a href="https://semiengineering.com/hbm-becomes-testbed-for-3d-assembly-yield/">Semiconductor Engineering</a>).</li>
+<li><strong>Heat.</strong> The stack sits beside a hot processor, and heat from the lower dies must pass through the others.</li>
+<li><strong>Lane repair.</strong> Spare lanes can replace a bad one through the IEEE 1500 test port (<a href="https://semiengineering.com/hbm-becomes-testbed-for-3d-assembly-yield/">same article</a>). Always log repairs. A part that needed one may be an early warning.</li>
+<li><strong>No swap test.</strong> A module can be moved to another board. A stack is soldered into the package for good.</li>
+</ul>
+<h3 id="35-training">3.5 Training</h3>
+<p>Each signal arrives at a slightly different time, so the PHY tunes delays and reference voltage at start-up.</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Step</th>
+<th>Aligns</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Command/address training</td>
+<td>Commands to the clock</td>
+</tr>
+<tr class="even">
+<td>Write leveling</td>
+<td>Write strobe to the clock at the DRAM</td>
+</tr>
+<tr class="odd">
+<td>Read gate training</td>
+<td>When to start listening for the read strobe</td>
+</tr>
+<tr class="even">
+<td>Read and write data training</td>
+<td>Strobe to the centre of the data eye</td>
+</tr>
+<tr class="odd">
+<td>Vref training</td>
+<td>Voltage threshold to the middle of the eye</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>Simplification: names and order differ between DDR4, DDR5, LPDDR and HBM.</em></p>
+<p><strong>A trained value drifts</strong> as voltage and temperature change. Some systems retrain or track it while running. So test this: train cold, then run hot, and the reverse.</p>
+<h3 id="36-worst-case-latency">3.6 Worst-case latency</h3>
+<p>A request waits longest when these stack up:</p>
+<ol type="1">
+<li>The queue is full of earlier requests.</li>
+<li>The bank has another row open: tRP + tRCD + CL.</li>
+<li>tFAW blocks another activate.</li>
+<li>The bus is turning from write to read.</li>
+<li>A refresh has just started: up to tRFC.</li>
+<li>The arbiter prefers other traffic.</li>
+</ol>
+<p><strong>How to build it:</strong> pick addresses that share a bank but not a row (this needs the controller's address map), add writes to force turnarounds, and fill the queue from several masters. <strong>How to prove you hit it:</strong> use controller counters for row conflicts, refresh stalls and queue depth, and record the full latency histogram, not only the average. Compare the maximum with a calculated bound.</p>
+<h3 id="37-sram">3.7 SRAM</h3>
+<p>A cell has six transistors: two cross-coupled inverters and two access switches. It's a balance:</p>
+<ul>
+<li><strong>Read stability:</strong> reading must not flip the cell.</li>
+<li><strong>Writeability:</strong> writing must be able to flip it.</li>
+</ul>
+<p>Strengthening one weakens the other. <strong>Vmin</strong> is the lowest voltage at which all cells work. With hundreds of megabytes on an AI chip, the rare weakest cell sets the limit for the whole array, so designs use <strong>redundancy</strong> (spare rows and columns), <strong>ECC</strong> and assist circuits.</p>
+<h3 id="38-memory-test-patterns">3.8 Memory test patterns</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Pattern</th>
+<th>Finds</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Walking ones and zeros</td>
+<td>Stuck or shorted data lines</td>
+</tr>
+<tr class="even">
+<td>Address as data</td>
+<td>Address decoding faults</td>
+</tr>
+<tr class="odd">
+<td>Checkerboard</td>
+<td>Leakage between neighbouring cells</td>
+</tr>
+<tr class="even">
+<td>March tests</td>
+<td>Stuck, transition and coupling faults, in time proportional to size</td>
+</tr>
+<tr class="odd">
+<td>Row hammer</td>
+<td>Bits flipped by opening a nearby row many times</td>
+</tr>
+<tr class="even">
+<td>Retention: write, wait hot, read</td>
+<td>Weak cells</td>
+</tr>
+<tr class="odd">
+<td>PRBS on the bus</td>
+<td>Signal quality, not storage</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>MBIST</strong> is hardware on the chip that runs march tests at full speed.</p>
+<h3 id="39-kinds-of-ecc">3.9 Kinds of ECC</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th></th>
+<th>On-die ECC</th>
+<th>Sideband or system ECC</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Where</td>
+<td>Inside the DRAM</td>
+<td>Controller</td>
+</tr>
+<tr class="even">
+<td>Fixes</td>
+<td>Single-bit errors in the array</td>
+<td>Array <strong>and</strong> bus errors</td>
+</tr>
+<tr class="odd">
+<td>Visible to you</td>
+<td>Often not</td>
+<td>Yes, counted and located</td>
+</tr>
+</tbody>
+</table></div>
+<p>Most system ECC is <strong>SECDED</strong>: it corrects one bit and detects two. Three or more can slip through or be "corrected" wrongly.</p>
+<h2 id="4-how-a-validation-engineer-uses-it">4. How a validation engineer uses it</h2>
+<ol type="1">
+<li><strong>Bring-up:</strong> clocks and power, access to the training firmware, train at low speed, simple data test, then raise the speed.</li>
+<li><strong>Functional:</strong> all addresses, sizes, masks, power states, refresh modes, error injection.</li>
+<li><strong>Margin:</strong> shift timing and voltage away from the trained point until errors appear, on each lane and corner.</li>
+<li><strong>Performance:</strong> bandwidth and latency for each pattern against the model.</li>
+<li><strong>Stress:</strong> worst patterns, hot, for days, with the processor at full power.</li>
+</ol>
+<p><strong>Scenario: one HBM stack is 20% slow (illustrative)</strong></p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Step</th>
+<th>Result</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Run the same traffic on every stack</td>
+<td>Only stack 3 is slow</td>
+<td>Not the workload</td>
+</tr>
+<tr class="even">
+<td>Read its clock and training result</td>
+<td>Same speed as the others</td>
+<td>Not a lower rate</td>
+</tr>
+<tr class="odd">
+<td>Read controller counters</td>
+<td>Twice as many refreshes</td>
+<td>Lost time is refresh</td>
+</tr>
+<tr class="even">
+<td>Read stack temperature</td>
+<td>12°C hotter, over the double-refresh limit</td>
+<td>Cause of the refresh rate</td>
+</tr>
+<tr class="odd">
+<td>Improve cooling on that stack</td>
+<td>Bandwidth returns</td>
+<td>Confirmed</td>
+</tr>
+<tr class="even">
+<td>Check the assembly</td>
+<td>Poor thermal contact at that corner</td>
+<td>Root cause</td>
+</tr>
+</tbody>
+</table></div>
+<p>If the counters had matched, the next checks would be address mapping (is traffic spread evenly?) and ECC retries.</p>
+<h2 id="5-common-failures--how-theyre-debugged">5. Common failures &amp; how they're debugged</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Symptom</th>
+<th>Likely causes</th>
+<th>Steps</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Training fails on one byte lane</td>
+<td>Routing, solder, wrong delay range</td>
+<td>Read the eye per bit, lower the speed, swap the module</td>
+</tr>
+<tr class="even">
+<td>Training fails everywhere</td>
+<td>Clock, Vref, supply, reset order</td>
+<td>Scope the basics, compare with a good board</td>
+</tr>
+<tr class="odd">
+<td>Errors on one data pin</td>
+<td>Lane fault</td>
+<td>PRBS on the bus; for HBM, try lane repair</td>
+</tr>
+<tr class="even">
+<td>Errors in one row or its neighbours</td>
+<td>Weak cells, row hammer</td>
+<td>Repeat with and without heavy activity nearby</td>
+</tr>
+<tr class="odd">
+<td>Errors only hot</td>
+<td>Retention, or trained point drifted</td>
+<td>Double the refresh rate; separately, retrain hot</td>
+</tr>
+<tr class="even">
+<td>Errors only at full speed</td>
+<td>Signal integrity, supply noise</td>
+<td>Margin test, change one timing at a time</td>
+</tr>
+<tr class="odd">
+<td>Errors only under load</td>
+<td>Supply droop, simultaneous switching</td>
+<td>Scope the supply, change the data pattern</td>
+</tr>
+<tr class="even">
+<td>Bandwidth low, no errors</td>
+<td>Conflicts, extra refresh, uneven channels</td>
+<td>Controller counters</td>
+</tr>
+<tr class="odd">
+<td>Random hang</td>
+<td>Lost request, queue deadlock, refresh starvation</td>
+<td>Dump queue state</td>
+</tr>
+<tr class="even">
+<td>Correctable errors slowly rise</td>
+<td>A cell or lane is wearing out</td>
+<td>Track by address, plan repair or replacement</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Two clean experiments</strong> that separate storage from interface:</p>
+<ul>
+<li><strong>Change the refresh rate only.</strong> If errors follow, the array is losing charge.</li>
+<li><strong>Change the bus speed only.</strong> If errors follow, it's the interface.</li>
+</ul>
+<h2 id="6-key-terms-glossary">6. Key terms glossary</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Term</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Bank</td>
+<td>Independent array with its own row buffer</td>
+</tr>
+<tr class="even">
+<td>Bank group</td>
+<td>Set of banks sharing some wiring</td>
+</tr>
+<tr class="odd">
+<td>Row buffer</td>
+<td>Holds the open row</td>
+</tr>
+<tr class="even">
+<td>Rank</td>
+<td>Set of chips that answer together</td>
+</tr>
+<tr class="odd">
+<td>Channel</td>
+<td>Independent path with its own commands</td>
+</tr>
+<tr class="even">
+<td>Pseudo channel</td>
+<td>Half of an HBM channel, with shared commands</td>
+</tr>
+<tr class="odd">
+<td>Page policy</td>
+<td>Whether to leave a row open after use</td>
+</tr>
+<tr class="even">
+<td>Strobe (DQS)</td>
+<td>Clock sent along with the data</td>
+</tr>
+<tr class="odd">
+<td>Vref</td>
+<td>Threshold between 0 and 1</td>
+</tr>
+<tr class="even">
+<td>Write leveling</td>
+<td>Aligns the write strobe with the clock</td>
+</tr>
+<tr class="odd">
+<td>Read gate</td>
+<td>Window in which the PHY expects the strobe</td>
+</tr>
+<tr class="even">
+<td>tREFI, tRFC</td>
+<td>Refresh interval and refresh duration</td>
+</tr>
+<tr class="odd">
+<td>Retention</td>
+<td>How long a cell keeps its charge</td>
+</tr>
+<tr class="even">
+<td>Row hammer</td>
+<td>Repeated opening of a row disturbs its neighbours</td>
+</tr>
+<tr class="odd">
+<td>TSV</td>
+<td>Vertical connection through a die</td>
+</tr>
+<tr class="even">
+<td>Interposer</td>
+<td>Silicon layer that joins dies side by side</td>
+</tr>
+<tr class="odd">
+<td>Microbump</td>
+<td>Tiny solder joint between dies</td>
+</tr>
+<tr class="even">
+<td>Lane repair</td>
+<td>Moving a signal to a spare lane</td>
+</tr>
+<tr class="odd">
+<td>MBIST</td>
+<td>Memory built-in self-test</td>
+</tr>
+<tr class="even">
+<td>March test</td>
+<td>Ordered read and write sequence over all addresses</td>
+</tr>
+<tr class="odd">
+<td>SECDED</td>
+<td>Corrects one bit, detects two</td>
+</tr>
+<tr class="even">
+<td>Scrubbing</td>
+<td>Reading and correcting memory in the background</td>
+</tr>
+<tr class="odd">
+<td>Vmin</td>
+<td>Lowest working voltage</td>
+</tr>
+<tr class="even">
+<td>CoWoS</td>
+<td>TSMC packaging that puts HBM beside logic</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="7-hands-on-practice">7. Hands-on practice</h2>
+<p>I ran both programs. They need only standard Python.</p>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 1: see row conflicts cost time</strong> (30 minutes)</label>
+<ol type="1">
+<li>Run the code. Average latency is 17 ns for one row and 45 ns for two rows in one bank.</li>
+<li>Note that random traffic is just as slow here: almost every access is a conflict.</li>
+<li>Add a closed-page policy (always precharge after use). Random traffic becomes faster, and the single-row case slower. Explain why.</li>
+<li>Add a refresh that blocks everything for 300 ns every 3,900 ns. Compare the average with the maximum.</li>
+</ol></li>
+</ul>
+<pre class="python"><code>import random
+
+T_RCD, T_RP, T_CL, BURST = 14, 14, 14, 3          # ns, round numbers for teaching
+BANKS, ROWS = 16, 4096
+
+
+def average_latency(accesses):
+    &quot;&quot;&quot;One request at a time, open-page policy. Real controllers reorder and overlap.&quot;&quot;&quot;
+    open_row, total, kinds = {}, 0, {&quot;hit&quot;: 0, &quot;miss&quot;: 0, &quot;conflict&quot;: 0}
+    for bank, row in accesses:
+        if open_row.get(bank) == row:
+            kind, cost = &quot;hit&quot;, T_CL + BURST
+        elif bank not in open_row:
+            kind, cost = &quot;miss&quot;, T_RCD + T_CL + BURST
+        else:
+            kind, cost = &quot;conflict&quot;, T_RP + T_RCD + T_CL + BURST
+        open_row[bank] = row
+        kinds[kind] += 1
+        total += cost
+    return total / len(accesses), kinds
+
+
+random.seed(1)
+n = 10000
+patterns = {
+    &quot;same row, one bank&quot;: [(0, 7)] * n,
+    &quot;random&quot;:             [(random.randrange(BANKS), random.randrange(ROWS)) for _ in range(n)],
+    &quot;two rows, one bank&quot;: [(0, i % 2) for i in range(n)],
+}
+for name, accesses in patterns.items():
+    avg, kinds = average_latency(accesses)
+    print(f&quot;{name:20s} {avg:5.1f} ns  {kinds}&quot;)</code></pre>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 2: find faults with March C−</strong> (30 minutes)</label>
+<ol type="1">
+<li>Run the code. It finds a stuck cell and both directions of coupling.</li>
+<li>Replace the list with a simple test: write all 0, read all 0, write all 1, read all 1. Now "5 disturbs 20" escapes, because cell 20 is overwritten before anyone reads it. Explain why the read-then-write order of March C− catches it.</li>
+<li>Add a retention fault: a cell that drops to 0 after 500 operations. March C− may miss it. What would you add?</li>
+</ol></li>
+</ul>
+<pre class="python"><code>import random
+
+SIZE = 64
+
+
+class FaultyMemory:
+    def __init__(self, stuck=None, coupling=None):
+        self.cells = [random.randrange(2) for _ in range(SIZE)]
+        self.stuck = stuck                        # (address, value)
+        self.coupling = coupling                  # (aggressor, victim): a 0-&gt;1 write flips the victim
+
+    def write(self, addr, value):
+        rising = self.cells[addr] == 0 and value == 1
+        self.cells[addr] = value
+        if self.coupling and rising and addr == self.coupling[0]:
+            self.cells[self.coupling[1]] ^= 1
+        if self.stuck:
+            self.cells[self.stuck[0]] = self.stuck[1]
+
+    def read(self, addr):
+        return self.cells[addr]
+
+
+UP, DOWN = range(SIZE), range(SIZE - 1, -1, -1)
+MARCH_C_MINUS = [
+    (UP, None, 0), (UP, 0, 1), (UP, 1, 0),
+    (DOWN, 0, 1), (DOWN, 1, 0), (UP, 0, None),
+]
+
+
+def march(mem):
+    failures = set()
+    for order, expect, write in MARCH_C_MINUS:
+        for addr in order:
+            if expect is not None and mem.read(addr) != expect:
+                failures.add(addr)
+            if write is not None:
+                mem.write(addr, write)
+    return sorted(failures)
+
+
+print(&quot;good memory:    &quot;, march(FaultyMemory()))
+print(&quot;cell 9 stuck 1: &quot;, march(FaultyMemory(stuck=(9, 1))))
+print(&quot;5 disturbs 20:  &quot;, march(FaultyMemory(coupling=(5, 20))))
+print(&quot;20 disturbs 5:  &quot;, march(FaultyMemory(coupling=(20, 5))))</code></pre>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 3: measure your own machine</strong> (20 minutes)</label>
+<ol type="1">
+<li>In Python, sum a large NumPy array in order, then in random order using a shuffled index.</li>
+<li>Compare the times. Cache misses and row conflicts both contribute, so don't credit it all to DRAM.</li>
+</ol></li>
+</ul>
+<h2 id="8-interview-questions">8. Interview questions</h2>
+<h3 id="theory">Theory</h3>
+<p><strong>1. Why does DRAM need refresh, and what does it cost?</strong>
+Charge leaks from the capacitor. Each refresh rewrites rows, and the bank can't serve requests for tRFC. The cost is lost bandwidth and, more importantly, long waits for unlucky requests.</p>
+<p><strong>2. Explain a row conflict.</strong>
+The bank has a different row open. The controller must precharge, activate the new row and then read: tRP + tRCD + CL. It can cost two to three times a row hit.</p>
+<p><strong>3. What does DDR5 change that matters for validation?</strong>
+Two subchannels mean two independent command streams to test. Burst length 16 changes the data patterns. On-die ECC hides array errors. Power management moves onto the module, so there is a new supply to check. Equalization in the DRAM adds more training.</p>
+<p><strong>4. How does HBM get so much bandwidth at a lower pin rate?</strong>
+Width. It uses 1,024 or 2,048 data pins, which is possible because the interposer allows very fine, short wires. Short wires also need less energy per bit.</p>
+<p><strong>5. What does memory training do?</strong>
+It adjusts delay and reference voltage so that each group of signals is sampled in the centre of its eye. It corrects for differences in board, package and silicon.</p>
+<p><strong>6. How do on-die ECC and system ECC differ?</strong>
+On-die ECC fixes single-bit array errors inside the DRAM and often doesn't report them. System ECC also covers the bus and gives you counts. Relying only on the second can hide a DRAM that is already correcting heavily.</p>
+<p><strong>7. What is Vmin, and why does it matter on a large chip?</strong>
+It's the lowest voltage at which all SRAM cells work. More cells means a weaker worst cell, so large chips have higher Vmin. That limits how much power you can save.</p>
+<p><strong>8. What is row hammer?</strong>
+Opening one row many times disturbs charge in nearby rows and can flip bits. Newer standards count activations and refresh the neighbours. Test it by hammering at the maximum legal rate, then checking the neighbours.</p>
+<p><strong>9. How do you calculate peak HBM bandwidth, and why don't you reach it?</strong>
+Width × pin rate ÷ 8. For HBM2E, 1,024 × 3.6 ÷ 8 is about 460 GB/s. You lose some to refresh, row conflicts, read/write turnarounds and uneven channel use.</p>
+<h3 id="scenario">Scenario</h3>
+<p><strong>10. Errors appear only at high temperature, on one byte lane. What do you check first?</strong>
+One byte lane points to the <strong>interface</strong>, not the array, because leaking cells would spread across all lanes. I'd retrain at high temperature. If the errors go, the trained point had drifted. Then margin that lane against its neighbours, hot and cold, and check its strobe, routing and local supply. Changing the refresh rate alone should make no difference, which confirms it isn't retention.</p>
+<p><strong>11. Bandwidth is 20% under target on one HBM stack. Controller or stack?</strong>
+Run identical traffic on all stacks and compare counters. More refreshes points to stack temperature. More conflicts points to address mapping. Retries point to link errors. Then, if the design allows it, map the slow traffic to another controller: if the slowness follows the traffic, it isn't the stack. You can't swap a stack, so compare the same position on several parts.</p>
+<p><strong>12. Build a traffic pattern for worst-case latency, and prove that it worked.</strong>
+Use the address map to alternate rows in one bank, mix writes to force turnarounds, fill the queues from several masters, and run long enough to meet refresh. Prove it with counters for conflicts, turnarounds and refresh stalls, plus the latency histogram. Then compare the maximum with a hand-calculated bound. If the measured maximum is far below the bound, the pattern missed something.</p>
+<p><strong>13. A single-bit error appears once every few hours.</strong>
+Log address, bit, data, temperature and time. Same cell each time means a weak cell. Same pin at different addresses means the interface. Different places at a steady rate could be soft errors from radiation. Raise the rate with heat, patterns and margin, and check that the test program itself isn't at fault.</p>
+<p><strong>14. The memory passes every pattern test, but a real AI workload shows corrupted results.</strong>
+Real workloads mix heavy compute power noise with memory traffic. Run the patterns while the processor is at full load. Check the whole path, not only the DRAM: caches, fabric and the compute units can corrupt data too. Add end-to-end checksums to find where the data changes.</p>
+<p><strong>15. Training passes, but margin is half of what the last stepping had.</strong>
+Compare settings and per-lane eyes between steppings on the same board. If all lanes lost margin, look at clock, supply and PHY settings. If some did, look at routing or package. Check that the firmware is the same. Report it even though tests pass, because margin loss becomes field failures.</p>
+<p><strong>16. How would you explain JEDEC compliance work in two minutes?</strong>
+Structure: which limits, how they were checked, at which corners, and one finding. For example: "Assertions checked each timing in simulation. On silicon, we stressed the limits with worst-case traffic and checked counters and data." Use only details from the real work.</p>
+<h2 id="9-self-check-quiz">9. Self-check quiz</h2>
+<ol type="1">
+<li>Which three timings add up in a row conflict?</li>
+<li>How many subchannels does a DDR5 module have?</li>
+<li>What is the peak bandwidth of a 1,024-bit stack at 6.4 Gb/s per pin?</li>
+<li>Doubling the refresh rate removes the errors. What kind of fault is it?</li>
+<li>Which ECC can hide errors from you?</li>
+<li>What does tFAW protect?</li>
+<li>Why does refresh double at high temperature?</li>
+<li>An error is always on data pin 5, at any address. Array or interface?</li>
+<li>What does a march test find that a simple write-then-read doesn't?</li>
+<li>Why can't you probe an HBM interface?</li>
+</ol>
+<details>
+<summary>Answers</summary>
+
+<ol type="1">
+<li>tRP, tRCD and CL.</li>
+<li>Two.</li>
+<li>About 819 GB/s.</li>
+<li>Retention.</li>
+<li>On-die ECC.</li>
+<li>The DRAM's internal supply, by limiting how fast rows open.</li>
+<li>Cells leak faster when hot.</li>
+<li>Interface.</li>
+<li>Coupling between cells, because it reads each cell just before writing it, in both directions and with both values.</li>
+<li>The wires are inside the package and the bumps are only 20 to 25 µm wide.</li>
+</ol>
+</details>
+
+<h2 id="10-resources">10. Resources</h2>
+<ul>
+<li><a href="https://www.synopsys.com/designware-ip/technical-bulletin/hbm3-ip-dwtb.html">HBM3 compared with HBM2E</a>, Synopsys. Free and short. Read this first, given the HBM2e background.</li>
+<li><a href="https://www.synopsys.com/designware-ip/technical-bulletin/ddr5-features.html">DDR5 features</a>, Synopsys. Free.</li>
+<li><a href="https://semiengineering.com/hbm-becomes-testbed-for-3d-assembly-yield/">HBM assembly and test</a>, Semiconductor Engineering. Free.</li>
+<li><a href="https://www.cse.iitk.ac.in/users/biswap/CS698Y/lectures/L16.pdf">DRAM lecture slides</a>, IIT Kanpur. Free PDF.</li>
+<li>JEDEC standards: DDR5 is JESD79-5, HBM3 is JESD238 and HBM4 is JESD270-4. JEDEC sells or restricts some of them, so check with your employer.</li>
+<li><em>Memory Systems: Cache, DRAM, Disk</em>, Jacob, Ng and Wang. The standard book, older than DDR5. From memory.</li>
+</ul>
+<p><em>Statements without a link are standard engineering knowledge that I did not check against a source. Checked Dec 25, 2026.</em></p>
+<p class="next"><a href="../index.html#guides">All study guides</a><a href="../technical-interview-questions.html">Practice questions</a></p>
+</main></body>
+</html>

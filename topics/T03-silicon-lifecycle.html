@@ -1,0 +1,704 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>T03 ��� Silicon lifecycle</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body><main>
+<p class="home"><a href="../index.html">All study pages</a></p>
+<h1 id="t03--silicon-lifecycle">T03 — Silicon lifecycle</h1>
+<blockquote>
+<p><strong>Covers:</strong> Architecture → RTL → DV → emulation → tape-out → bring-up → characterization → qualification → production; NPI</p>
+</blockquote>
+<hr />
+<h2 id="1-cheat-sheet">1. Cheat sheet</h2>
+<blockquote>
+<p><strong>About 3 hours in all.</strong> First sitting: sections 1 and 3. Second: section 4 and the questions. Validation engineers live in the middle of this story, so the ends, architecture and production, are where questions may surprise.</p>
+</blockquote>
+<ol type="1">
+<li><strong>The order:</strong> specification, architecture, RTL, verification, synthesis, place and route, sign-off, tape-out, fabrication, bring-up, validation, characterization, qualification, ramp, production.</li>
+<li><strong>Tape-out</strong> sends the finished layout to the foundry. After it, a change costs masks and months.</li>
+<li><strong>Verification runs before tape-out and validation after it.</strong> The first asks "does it match the specification?", and the second asks "does it work in the real world?"</li>
+<li><strong>First-silicon success is rare.</strong> In the 2026 Siemens/Wilson survey, 5% of chip projects reported it, down from 14.4% in 2024 (<a href="https://blogs.sw.siemens.com/verificationhorizons/2026/09/08/the-2026-functional-verification-study/">Siemens</a>).</li>
+<li><strong>Four ways to fix a silicon bug,</strong> cheapest first: software workaround, fuse or configuration change, metal-only respin, full respin.</li>
+<li><strong>Metal-only</strong> changes wiring and uses spare cells. <strong>Full</strong> can change anything, but repeats the whole fabrication cycle.</li>
+<li><strong>Stepping names</strong> often show which one it was: A0 to A1 is metal, A1 to B0 is full (<a href="https://chipverify.com/physical-design/first-silicon-and-respins">one common convention</a>).</li>
+<li><strong>Shift-left</strong> means finding problems earlier: boot firmware on emulation, reuse tests, write bring-up scripts before silicon.</li>
+<li><strong>NPI</strong> takes a working chip to volume. It adds yield, test time, supply and quality to the question "does it work?"</li>
+<li><strong>"PVT" has two meanings:</strong> process/voltage/temperature, and production validation test. Ask which one is meant.</li>
+</ol>
+<h2 id="2-why-it-matters">2. Why it matters</h2>
+<p>Validation is the subject of <strong>all 21 jobs</strong>. These parts of the lifecycle are named separately:</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Topic</th>
+<th>Jobs (from <a href="../index.html#jobs">the 21 jobs</a>)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>NPI, productization, production ramp</td>
+<td>6 jobs: NVIDIA #2, Google #5, #9 and #11, Astera Labs #15, TYLsemi #19</td>
+</tr>
+<tr class="even">
+<td>Shift-left</td>
+<td>NVIDIA #2, and probably Google #9</td>
+</tr>
+<tr class="odd">
+<td>ASIC design flow</td>
+<td>Google #11 (required)</td>
+</tr>
+<tr class="even">
+<td>Pre-silicon validation in general</td>
+<td>12 jobs, covered in <a href="T14-pre-silicon.html">T14</a></td>
+</tr>
+</tbody>
+</table></div>
+<p>NVIDIA #2 owns new silicon "from first power-on through PVT sign-off", and Google #11 follows a chip from emulation to field returns. Both need someone who can describe the whole path.</p>
+<h2 id="3-core-concepts">3. Core concepts</h2>
+<h3 id="30-the-basics-in-plain-words">3.0 The basics in plain words</h3>
+<ul>
+<li><strong>A chip starts as code.</strong> RTL, written in SystemVerilog, describes what happens on each clock.</li>
+<li><strong>Synthesis</strong> turns that code into logic gates. <strong>Place and route</strong> decides where each gate sits and how the wires run.</li>
+<li><strong>Masks</strong> are the stencils used to print each layer. A modern chip needs dozens.</li>
+<li><strong>Tape-out</strong> is the moment the design is final. The name comes from the magnetic tapes once used to deliver it.</li>
+<li><strong>First silicon</strong> is the first batch back from the factory. <strong>A respin</strong> is another try with a fix.</li>
+<li><strong>NPI (new product introduction)</strong> is the planned path from first working units to mass production.</li>
+</ul>
+<p><em>Software analogy: tape-out is a release that you can't hotfix, on hardware you must buy again to change. That is why so much effort goes in before it.</em></p>
+<h3 id="31-the-whole-path">3.1 The whole path</h3>
+<pre><code> PRE-SILICON                                    │ POST-SILICON
+                                                │
+ Spec ─&gt; Architecture ─&gt; RTL ─&gt; Synthesis ─&gt;    │   Bring-up ─&gt; Validation ─&gt; Characterization
+                          │     place &amp; route ─&gt; TAPE-OUT ─&gt; fab ─&gt;   │              │
+                          v     sign-off        │             └── bugs: workaround or respin
+                 Verification                   │                                    v
+                 Emulation, FPGA                │              Qualification ─&gt; Ramp ─&gt; Production ─&gt; Field</code></pre>
+<p><em>Simplification: the stages overlap heavily. Verification continues after tape-out, and validation planning starts before RTL is finished.</em></p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Stage</th>
+<th>Question it answers</th>
+<th>Main output</th>
+<th>Validation's part</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Architecture</td>
+<td>What should we build?</td>
+<td>Specification, performance targets</td>
+<td>Ask how each feature will be tested and seen</td>
+</tr>
+<tr class="even">
+<td>RTL design</td>
+<td>How does it work each cycle?</td>
+<td>Code</td>
+<td>Review debug hooks and registers</td>
+</tr>
+<tr class="odd">
+<td>Verification</td>
+<td>Does the code match the specification?</td>
+<td>Coverage, bug list</td>
+<td>Share tests; learn the weak areas</td>
+</tr>
+<tr class="even">
+<td>Emulation, FPGA</td>
+<td>Does real software run on it?</td>
+<td>Booted firmware, early performance</td>
+<td>Write and test bring-up scripts</td>
+</tr>
+<tr class="odd">
+<td>Physical design</td>
+<td>Can it be built at speed?</td>
+<td>Layout</td>
+<td>Learn the critical paths to test later</td>
+</tr>
+<tr class="even">
+<td>Fabrication</td>
+<td></td>
+<td>Wafers</td>
+<td>Finish boards, plan and lab</td>
+</tr>
+<tr class="odd">
+<td>Bring-up</td>
+<td>Is it alive?</td>
+<td>A booting system</td>
+<td>Lead</td>
+</tr>
+<tr class="even">
+<td>Validation</td>
+<td>Does it work in real use?</td>
+<td>Bug reports, sign-off</td>
+<td>Lead</td>
+</tr>
+<tr class="odd">
+<td>Characterization</td>
+<td>Where are its limits?</td>
+<td>V/F/T data, proposed limits</td>
+<td>Lead or share</td>
+</tr>
+<tr class="even">
+<td>Qualification</td>
+<td>Will it last?</td>
+<td>Stress results</td>
+<td>Support with failure debug</td>
+</tr>
+<tr class="odd">
+<td>Ramp and production</td>
+<td>Can we build many good ones?</td>
+<td>Yield, test program, quality data</td>
+<td>Turn failures into screens</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="32-from-rtl-to-tape-out">3.2 From RTL to tape-out</h3>
+<ol type="1">
+<li><strong>Synthesis:</strong> RTL plus timing constraints becomes a netlist of library gates.</li>
+<li><strong>DFT insertion:</strong> scan chains and built-in tests are added (<a href="T15-production-test-reliability.html">T15</a>).</li>
+<li><strong>Floorplan, placement, clock tree, routing:</strong> gates get positions, the clock gets a balanced network, and wires get metal layers.</li>
+<li><strong>Timing closure:</strong> repeat until every path meets setup and hold at every corner.</li>
+<li><strong>Sign-off:</strong> the last checks before release.</li>
+</ol>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Sign-off check</th>
+<th>Confirms</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Static timing analysis</td>
+<td>Every path meets setup and hold at each corner</td>
+</tr>
+<tr class="even">
+<td>Formal equivalence</td>
+<td>The netlist does the same as the RTL</td>
+</tr>
+<tr class="odd">
+<td>DRC</td>
+<td>The layout follows the foundry's manufacturing rules</td>
+</tr>
+<tr class="even">
+<td>LVS</td>
+<td>The layout matches the schematic or netlist</td>
+</tr>
+<tr class="odd">
+<td>IR drop, electromigration</td>
+<td>Power reaches every cell, and wires survive the current</td>
+</tr>
+<tr class="even">
+<td>Gate-level simulation</td>
+<td>Reset and timing behave with real delays</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Why silicon still surprises you after a clean sign-off:</strong> the checks are only as good as their inputs. A wrong constraint, a missing corner, a poor package model or an untested use case passes every tool.</p>
+<h3 id="33-where-bugs-can-be-found-and-what-each-place-is-good-at">3.3 Where bugs can be found, and what each place is good at</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Platform</th>
+<th>Rough speed</th>
+<th>Sees inside</th>
+<th>Misses</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>RTL simulation</td>
+<td>Hz to kHz for a full chip</td>
+<td>Everything</td>
+<td>Long software runs</td>
+</tr>
+<tr class="even">
+<td>Emulation</td>
+<td>Around 1 MHz</td>
+<td>Almost everything</td>
+<td>Analog behaviour, real timing</td>
+</tr>
+<tr class="odd">
+<td>FPGA prototype</td>
+<td>Tens of MHz</td>
+<td>Little</td>
+<td>Exact design (it is partitioned and changed)</td>
+</tr>
+<tr class="even">
+<td>Silicon</td>
+<td>GHz</td>
+<td>Very little</td>
+<td>Nothing real, but it's hard to see why</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>Speeds are commonly quoted orders of magnitude, not measurements.</em> One second of a 1 GHz chip takes about 17 minutes at 1 MHz and about 12 days at 1 kHz. That is why some bugs can only be found on silicon.</p>
+<p><strong>Shift-left</strong> uses this table. Move each check to the earliest platform that can do it: firmware and driver work to emulation, bring-up scripts to a virtual or emulated chip, and test-content reuse from simulation to silicon.</p>
+<h3 id="34-steppings-and-respins">3.4 Steppings and respins</h3>
+<pre><code> Masks:  [ base layers: transistors ] [ metal layers: wiring ]
+           full respin changes these    metal-only changes just these</code></pre>
+<ul>
+<li><strong>Spare cells</strong> are unconnected gates and flops spread across the chip. A metal fix wires them in (<a href="https://chipverify.com/physical-design/first-silicon-and-respins">ChipVerify</a>).</li>
+<li><strong>Held wafers</strong> are stopped before the metal layers. If a metal fix works, they finish in a fraction of the full cycle (<a href="https://chipverify.com/physical-design/first-silicon-and-respins">same source</a>).</li>
+<li><strong>FIB edit:</strong> an ion beam cuts or adds a wire on a few dies, to prove a fix before buying masks.</li>
+<li><strong>Cost and time:</strong> one industry site estimates $5M to $8M for a 5 nm mask set and $10M to $20M at 3 nm, with 14 to 16 weeks in the fab at 3 nm (<a href="https://siliconanalysts.com/guide/foundry-engagement">Silicon Analysts</a>). They label these as estimates, so use them for scale only.</li>
+</ul>
+<p><strong>Choosing a fix</strong></p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Question</th>
+<th>Pushes towards</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Is there data corruption, a security hole or a safety risk?</td>
+<td>A silicon fix</td>
+</tr>
+<tr class="even">
+<td>Can firmware avoid it with a small performance loss?</td>
+<td>Workaround</td>
+</tr>
+<tr class="odd">
+<td>Is the root cause proven?</td>
+<td>Without it, don't buy masks</td>
+</tr>
+<tr class="even">
+<td>Can spare cells and wiring fix it?</td>
+<td>Metal-only</td>
+</tr>
+<tr class="odd">
+<td>Does it need new logic, larger cells or a memory change?</td>
+<td>Full respin</td>
+</tr>
+<tr class="even">
+<td>Are other fixes waiting?</td>
+<td>Combine them into one stepping</td>
+</tr>
+<tr class="odd">
+<td>How much stock and schedule is at risk?</td>
+<td>Workaround now, fix in the next stepping</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="35-from-working-chip-to-product">3.5 From working chip to product</h3>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Stage</th>
+<th>Typical build</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>EVT, engineering validation</td>
+<td>About 20 to 50 units</td>
+<td>Does the design work?</td>
+</tr>
+<tr class="even">
+<td>DVT, design validation</td>
+<td>About 50 to 200 units</td>
+<td>Does it meet every requirement?</td>
+</tr>
+<tr class="odd">
+<td>PVT, production validation</td>
+<td>500 or more</td>
+<td>Can the real production line build it?</td>
+</tr>
+<tr class="even">
+<td>MP, mass production</td>
+<td>5,000 or more</td>
+<td>Ship</td>
+</tr>
+</tbody>
+</table></div>
+<p>Those numbers come from a <a href="https://formlabs.com/blog/validation-testing-product-development-poc-evt-dvt-pvt-mp/">general hardware guide</a>. Large server boards are built in smaller quantities. These stage names describe boards and systems, while steppings (A0, B0) describe the chip. A project tracks both.</p>
+<p><strong>Ramp adds new questions:</strong> is yield stable, does the test program catch bad parts without rejecting good ones, is test time affordable, do bench and factory results agree, and are the errata written down?</p>
+<p><strong>Exit criteria</strong> keep the stages honest. "Validation done" should mean planned tests run at agreed conditions, no open critical bugs, and every waiver signed by a named owner.</p>
+<h2 id="4-how-a-validation-engineer-uses-it">4. How a validation engineer uses it</h2>
+<p><strong>A rough calendar for the months around first silicon</strong></p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>When</th>
+<th>Do</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>RTL in progress</td>
+<td>Ask for debug hooks, write the validation plan, flag features that can't be tested</td>
+</tr>
+<tr class="even">
+<td>Before tape-out</td>
+<td>Run bring-up scripts on emulation, review gate-level reset results</td>
+</tr>
+<tr class="odd">
+<td>Wafers in the fab</td>
+<td>Finish boards and fixtures, rehearse power-on, agree the bug process</td>
+</tr>
+<tr class="even">
+<td>Weeks 1 to 4</td>
+<td>Bring-up, sort failures, feed early bugs to design</td>
+</tr>
+<tr class="odd">
+<td>Months 2 to 5</td>
+<td>Full validation and characterization, fix decisions</td>
+</tr>
+<tr class="even">
+<td>After</td>
+<td>Qualification support, errata, ramp, lessons for the next chip</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>Illustrative. Real schedules vary a lot.</em></p>
+<p><strong>Scenario: a bug found two weeks after first silicon (illustrative)</strong></p>
+<p>A DMA engine sometimes returns stale data when two queues wrap at the same time.</p>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Step</th>
+<th>Do</th>
+<th>Finding</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>1</td>
+<td>Reproduce with a small test, on several parts</td>
+<td>All parts fail, at any voltage: it is logic, not a defect or timing</td>
+</tr>
+<tr class="even">
+<td>2</td>
+<td>Replay on emulation</td>
+<td>Fails there too, and the waveform shows a missing comparison</td>
+</tr>
+<tr class="odd">
+<td>3</td>
+<td>Rate the damage</td>
+<td>Silent wrong data, so it can't ship as it is</td>
+</tr>
+<tr class="even">
+<td>4</td>
+<td>Look for a workaround</td>
+<td>Limiting one queue avoids it, with 6% lower throughput</td>
+</tr>
+<tr class="odd">
+<td>5</td>
+<td>Ask design for fix options</td>
+<td>Four gates; spare cells are nearby, so metal-only is possible</td>
+</tr>
+<tr class="even">
+<td>6</td>
+<td>Decide</td>
+<td>Workaround now, so validation continues. Metal fix in A1, held for three weeks to collect other bugs</td>
+</tr>
+<tr class="odd">
+<td>7</td>
+<td>Close the gap</td>
+<td>New simulation test and coverage point for both queues wrapping together</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>The key judgement:</strong> the workaround isn't the end of the bug. It buys time to keep validating, because <strong>bugs hide behind bugs</strong>, and a respin that fixes only the first one is wasted.</p>
+<h2 id="5-common-failures--how-theyre-debugged">5. Common failures &amp; how they're debugged</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>What goes wrong</th>
+<th>Why</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Bug escapes to silicon although coverage was 100%</td>
+<td>The coverage plan didn't include that case</td>
+<td>Add the case, then ask what else the plan assumed</td>
+</tr>
+<tr class="even">
+<td>Silicon is slower than timing sign-off</td>
+<td>Wrong constraint, IR drop, process shift</td>
+<td>Compare ring oscillators and critical paths with the models</td>
+</tr>
+<tr class="odd">
+<td>Works on emulation, fails on silicon</td>
+<td>Analog, reset, clock crossing or power, none of which are modelled</td>
+<td>Sweep V/F/T, look at reset and crossings first</td>
+</tr>
+<tr class="even">
+<td>Metal fix works, and a new bug appears</td>
+<td>The fix disturbed timing, or the old bug was hiding it</td>
+<td>Rerun the full regression on the new stepping, not only the failed test</td>
+</tr>
+<tr class="odd">
+<td>Bring-up is late</td>
+<td>Boards, firmware or scripts weren't ready</td>
+<td>Rehearse on emulation, with an exit check before silicon arrives</td>
+</tr>
+<tr class="even">
+<td>Bench passes, factory fails</td>
+<td>Different voltage, temperature or test content</td>
+<td>Correlate with the same parts on both (<a href="T15-production-test-reliability.html">T15</a>)</td>
+</tr>
+<tr class="odd">
+<td>Same bug on the next chip</td>
+<td>The lesson was never written down</td>
+<td>Close each bug with a test and a design rule</td>
+</tr>
+<tr class="even">
+<td>Two teams disagree on "done"</td>
+<td>No exit criteria</td>
+<td>Agree and write them before testing starts</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="6-key-terms-glossary">6. Key terms glossary</h2>
+<div class="scroll"><table>
+<thead>
+<tr class="header">
+<th>Term</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Architecture</td>
+<td>What the chip does and how fast, before any code</td>
+</tr>
+<tr class="even">
+<td>RTL</td>
+<td>Register-transfer level code that describes the logic</td>
+</tr>
+<tr class="odd">
+<td>Netlist</td>
+<td>The design as connected gates</td>
+</tr>
+<tr class="even">
+<td>DV</td>
+<td>Design verification, before tape-out</td>
+</tr>
+<tr class="odd">
+<td>Emulation</td>
+<td>Running the design on special hardware, much faster than simulation</td>
+</tr>
+<tr class="even">
+<td>Synthesis</td>
+<td>Turning RTL into gates</td>
+</tr>
+<tr class="odd">
+<td>Place and route</td>
+<td>Positioning gates and wiring them</td>
+</tr>
+<tr class="even">
+<td>Timing closure</td>
+<td>Reaching the point where every path meets its timing</td>
+</tr>
+<tr class="odd">
+<td>STA</td>
+<td>Static timing analysis</td>
+</tr>
+<tr class="even">
+<td>DRC / LVS</td>
+<td>Layout rule check / layout against schematic check</td>
+</tr>
+<tr class="odd">
+<td>Sign-off</td>
+<td>Final checks and approvals before release</td>
+</tr>
+<tr class="even">
+<td>Tape-out</td>
+<td>Releasing the layout for manufacture</td>
+</tr>
+<tr class="odd">
+<td>MPW, shuttle</td>
+<td>Several designs sharing one set of masks to cut cost</td>
+</tr>
+<tr class="even">
+<td>Stepping</td>
+<td>A silicon revision, such as A0 or B0</td>
+</tr>
+<tr class="odd">
+<td>ECO</td>
+<td>Engineering change order: a small late change</td>
+</tr>
+<tr class="even">
+<td>Spare cells</td>
+<td>Unconnected gates kept for metal fixes</td>
+</tr>
+<tr class="odd">
+<td>FIB</td>
+<td>Focused ion beam, used to edit or cut a die</td>
+</tr>
+<tr class="even">
+<td>Errata</td>
+<td>Published list of known bugs and workarounds</td>
+</tr>
+<tr class="odd">
+<td>Waiver</td>
+<td>A signed decision to accept a known failure</td>
+</tr>
+<tr class="even">
+<td>NPI</td>
+<td>New product introduction</td>
+</tr>
+<tr class="odd">
+<td>EVT / DVT / PVT</td>
+<td>Engineering, design and production validation builds</td>
+</tr>
+<tr class="even">
+<td>Yield</td>
+<td>Share of manufactured parts that work</td>
+</tr>
+<tr class="odd">
+<td>Ramp</td>
+<td>Raising production from small to full volume</td>
+</tr>
+<tr class="even">
+<td>Shift-left</td>
+<td>Doing a check earlier in the schedule</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="7-hands-on-practice">7. Hands-on practice</h2>
+<ul class="task-list">
+<li><label><input type="checkbox" /><strong>Exercise 1: show why schedules slip</strong> (Python only, 30 minutes)</label>
+<ol type="1">
+<li>Save the code as <code>respin.py</code> and run it. All durations are made up. The point is the shape of the result.</li>
+<li>Change <code>P_RESPIN</code> to 0.2 and compare (the median drops from 69 weeks to 54). How would you use that to argue for more verification?</li>
+<li>Change <code>P_FULL</code> to 0. How much do spare cells and held wafers buy?</li>
+</ol></li>
+</ul>
+<pre class="python"><code>import random
+import statistics as st
+
+random.seed(1)
+N = 20000
+
+# Made-up plan, in weeks: (low, most likely, high)
+FIRST = {&quot;fab and package&quot;: (14, 16, 20), &quot;bring-up&quot;: (2, 4, 10), &quot;validation&quot;: (12, 16, 26),
+         &quot;qualification&quot;: (10, 12, 16)}
+METAL = (8, 10, 14)      # metal-only respin
+FULL = (18, 22, 28)      # all-layer respin
+P_RESPIN, P_FULL = 0.8, 0.3
+
+
+def draw(rng):
+    low, mode, high = rng
+    return random.triangular(low, high, mode)
+
+
+def one_project():
+    weeks = sum(draw(r) for r in FIRST.values())
+    if random.random() &lt; P_RESPIN:
+        weeks += draw(FULL if random.random() &lt; P_FULL else METAL)
+        weeks += draw((4, 6, 8))          # re-validate the new stepping
+    return weeks
+
+
+runs = sorted(one_project() for _ in range(N))
+plan = sum(r[1] for r in FIRST.values())
+print(f&quot;plan with no respin   {plan} weeks&quot;)
+print(f&quot;median                {st.median(runs):.0f} weeks&quot;)
+print(f&quot;90% chance done by    {runs[int(0.9 * N)]:.0f} weeks&quot;)
+print(f&quot;chance of hitting plan {sum(r &lt;= plan for r in runs) / N:.0%}&quot;)</code></pre>
+<p>Output when I ran it: the plan without a respin is 48 weeks, the median is 69, and 90% of runs finish by week 82. Only 2% meet the original plan.</p>
+<ul class="task-list">
+<li><p><label><input type="checkbox" /><strong>Exercise 2: follow one real chip's bugs</strong> (45 minutes)</label></p>
+<ol type="1">
+<li>Search for the public errata document ("specification update") of any processor or microcontroller.</li>
+<li>Pick five entries. For each, note the workaround, whether a later stepping fixed it, and whether it looks like a metal or a full fix.</li>
+<li>For one entry, write the test that would have caught it before tape-out.</li>
+</ol></li>
+<li><p><label><input type="checkbox" /><strong>Exercise 3: map your own work to the lifecycle</strong> (30 minutes)</label></p>
+<ol type="1">
+<li>Draw the path in 3.1 on paper.</li>
+<li>Mark each stage where you have done real work, with one example per stage.</li>
+<li>Mark the stages with none, and prepare one honest sentence for each.</li>
+<li>Practise a 90-second version aloud. It answers "tell me about your background" well.</li>
+</ol></li>
+<li><p><label><input type="checkbox" /><strong>Optional: watch code become a layout.</strong> <a href="https://github.com/The-OpenROAD-Project/OpenROAD">OpenROAD</a> is a free, open-source tool set that runs from RTL to layout. <em>Not run here. Set-up takes hours, so do it only if there is spare time.</em></label></p></li>
+</ul>
+<h2 id="8-interview-questions">8. Interview questions</h2>
+<h3 id="theory">Theory</h3>
+<p><strong>1. Take me from an idea to a chip in production.</strong>
+Specification and architecture, RTL with verification alongside, synthesis and physical design, sign-off and tape-out. After fabrication: bring-up, validation, characterization, qualification, then ramp. Mention that stages overlap, then say where you have worked. Keep it under two minutes.</p>
+<p><strong>2. What is the difference between verification, validation and test?</strong>
+Verification checks the design against its specification before manufacture. Validation checks that real silicon works in real use. Test checks each manufactured part for defects.</p>
+<p><strong>3. What happens at tape-out sign-off?</strong>
+Timing is met at all corners, the netlist matches the RTL, layout rules pass, the layout matches the netlist, and power delivery is checked. Verification coverage is reviewed, and open issues are fixed or waived by a named owner.</p>
+<p><strong>4. Metal-only or full respin: what is the difference?</strong>
+Metal-only changes wiring and uses spare cells already on the die. It needs fewer masks, and held wafers can finish quickly. A full respin can change transistors, memories and cell sizes, but it needs new wafers and the whole fabrication cycle.</p>
+<p><strong>5. If verification is so thorough, why does silicon still have bugs?</strong>
+Simulation covers a tiny amount of real time, and coverage measures only what someone thought to include. Analog behaviour, power noise and real software are poorly modelled. The 2026 Siemens survey also points to more complex systems, with firmware, power, security and clocking all adding ways to fail.</p>
+<p><strong>6. What does shift-left mean in practice?</strong>
+Moving a check to the earliest platform that can do it. Examples are booting firmware on emulation, running the bring-up scripts before silicon, and sharing test content between simulation and the lab. The gain is that silicon time goes to problems only silicon can show.</p>
+<p><strong>7. What is NPI, and what does validation contribute?</strong>
+It is the path from first working units to volume. Validation supplies proof that the design works, characterization data for the test limits, errata and workarounds, and fast debug when production finds something new.</p>
+<p><strong>8. How do you decide that validation is finished?</strong>
+Against exit criteria written at the start: planned tests complete at agreed conditions and sample sizes, no open critical bugs, the bug-discovery rate has dropped and stayed low, and waivers are signed. "We ran out of time" is a risk decision for a named owner, not completion.</p>
+<h3 id="scenario">Scenario</h3>
+<p><strong>9. A bug is found two weeks after first silicon. Workaround, metal fix or respin?</strong>
+First get facts: is it reproducible on all parts, what is the damage, and is the root cause proven? Silent data corruption or a security hole needs a silicon fix unless a workaround removes it completely. Use a workaround now so that validation continues. Ask design whether spare cells can fix it. Don't tape out the fix at once, because two weeks in, more bugs are likely. Set a cut-off date and combine them.</p>
+<p><strong>10. The metal fix came back. What do you test?</strong>
+The original failing case first, with enough runs to prove the fix. Then the neighbours of the change, then the full regression, because timing and wiring moved. Rerun critical characterization points and compare with the old stepping on the same bench. Confirm the revision ID reads correctly, so results can't be mixed.</p>
+<p><strong>11. Management wants to skip emulation to tape out a month earlier.</strong>
+Turn it into a risk they can weigh. Show what emulation would cover that simulation can't, such as boot, drivers and long runs, and which past bugs it caught. Compare a month now with a respin of several months. Offer a middle option: a shorter emulation plan on new and high-risk blocks. Then let the owner decide in writing.</p>
+<p><strong>12. Silicon arrives in six weeks. What must be ready?</strong>
+Boards tested with an older or dummy part, a power-on plan with pass criteria, and scripts proven on emulation. Also firmware builds, debug tools and licences, spare parts, a bug process, and named contacts from design, firmware and packaging. Rehearse the first day.</p>
+<p><strong>13. Validation passes, but production yield is 20 points below plan.</strong>
+Validation proved the design, and yield is about the spread of parts. Split the failures by test, wafer position and lot. If they cluster on one parametric limit, check whether the limit or the design margin is wrong. If they are scattered defects, it is the process. Compare characterization data with production data to see what the small sample missed.</p>
+<p><strong>14. A bug reached silicon although functional coverage was 100%.</strong>
+Coverage shows that listed cases were hit, not that the list was complete or that the checker would notice. Find which failed: a missing cover point, a missing check, or a wrong model. Fix that, then look for the same gap in similar blocks.</p>
+<p><strong>15. Design wants to waive a failure that occurs once in 10,000 hours.</strong>
+Put it in fleet terms. With 10,000 chips, that is about one failure every hour. Then ask what happens each time. A corrected and logged error may be fine. A hang or wrong result isn't. A waiver needs the mechanism, the rate with its confidence, the user impact and an owner.</p>
+<p><strong>16. You have worked on both UVM and post-silicon. How did one help the other?</strong>
+The structure: a silicon failure, how knowing the testbench helped to reproduce it before silicon, and what was added so it would be caught next time. Use one real example.</p>
+<h2 id="9-self-check-quiz">9. Self-check quiz</h2>
+<ol type="1">
+<li>What does tape-out mean?</li>
+<li>Which sign-off check compares the layout with the netlist?</li>
+<li>Which stage asks "will it last?"</li>
+<li>What do spare cells make possible?</li>
+<li>Under the common convention, what changed between A1 and B0?</li>
+<li>Why hold some wafers before the metal layers?</li>
+<li>Name two things emulation doesn't model.</li>
+<li>What are the two meanings of PVT?</li>
+<li>Why not tape out a fix the day after finding the first bug?</li>
+<li>What makes a waiver acceptable?</li>
+</ol>
+<details>
+<summary>Answers</summary>
+
+<ol type="1">
+<li>The final layout is released for manufacture.</li>
+<li>LVS.</li>
+<li>Qualification.</li>
+<li>Logic fixes by changing only the metal layers.</li>
+<li>Base layers: a full respin.</li>
+<li>So a metal-only fix can finish them quickly.</li>
+<li>Any two of: analog behaviour, real timing, power noise, temperature.</li>
+<li>Process/voltage/temperature, and production validation test.</li>
+<li>More bugs are probably hidden, and each respin is slow and expensive.</li>
+<li>Known mechanism and rate, understood impact, and a named owner who signs.</li>
+</ol>
+</details>
+
+<h2 id="10-resources">10. Resources</h2>
+<ul>
+<li><a href="https://chipverify.com/physical-design/first-silicon-and-respins">ChipVerify: first silicon and respins</a> (free). The best short read for this topic.</li>
+<li><a href="https://blogs.sw.siemens.com/verificationhorizons/2026/09/08/the-2026-functional-verification-study/">Siemens 2026 functional verification study</a> (free). The source of the 5% figure. It is a survey, so quote it as one.</li>
+<li><a href="https://semiengineering.com/first-time-silicon-success-plummets">First-time silicon success plummets</a>, Semiconductor Engineering, March 2025 (free). It covers the 2024 results: 75% of projects were behind schedule.</li>
+<li><a href="https://www.cise.ufl.edu/research/cad/Publications/dt17.pdf">Post-silicon validation in the SoC era</a> (free). Also used in <a href="T04-bringup-and-debug.html">T04</a>.</li>
+</ul>
+<p><em>Statements without a link are standard engineering knowledge that I did not check against a source. Checked Dec 25, 2026.</em></p>
+<p class="next"><a href="../index.html#guides">All study guides</a><a href="../technical-interview-questions.html">Practice questions</a></p>
+</main></body>
+</html>
