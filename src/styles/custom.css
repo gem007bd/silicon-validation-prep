@@ -1,0 +1,38 @@
+/* Figures carried over from the old question pages. */
+.svp-fig {
+	--ink: #14120f; --soft: #5c564e; --line: #cfcac2; --mark: #fbe0d9;
+	--panel: #fff; --red: #b8301a; --ok: #cfe0cf; --code: #f4f2ee;
+	margin: 1rem 0; padding: 14px; background: var(--code); border-radius: 8px; max-width: 600px;
+}
+:root[data-theme='dark'] .svp-fig {
+	--ink: #f1eeea; --soft: #b3aca3; --line: #3b3632; --mark: #51281f;
+	--panel: #23201d; --red: #ff8a70; --ok: #2f4a35; --code: #1a1816;
+}
+.svp-fig figcaption { font-size: 0.9rem; color: var(--soft); margin-top: 10px; max-width: 60ch; }
+.svp-fig svg { display: block; width: 100%; height: auto; max-width: 520px; }
+.svp-fig svg text { fill: var(--ink); font: 12.5px var(--sl-font, system-ui, sans-serif); }
+.svp-fig svg .q { fill: var(--soft); }
+.svp-fig svg .on { fill: var(--panel); }
+.svp-fig .fl { display: flex; flex-wrap: wrap; gap: 8px 4px; align-items: center; font-size: 0.95rem; line-height: 1.25; }
+.svp-fig .fl > span { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; margin: 0; }
+.svp-fig .bx { border: 1.5px solid var(--ink); background: var(--panel); color: var(--ink); border-radius: 5px; padding: 6px 9px; margin: 0; }
+.svp-fig .hot { border-color: var(--red); background: var(--mark); }
+.svp-fig .fl i { font-style: normal; color: var(--soft); }
+.svp-fig .fr { margin: 0 0 12px; }
+.svp-fig .fr > b { display: block; font-size: 0.875rem; font-weight: 500; color: var(--soft); margin-bottom: 5px; }
+.svp-fig .st { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; margin: 0 auto 5px; font-size: 0.95rem; line-height: 1.35; }
+.svp-fig .st span { color: var(--soft); }
+.svp-fig .sp { display: flex; gap: 4px; font-size: 0.95rem; line-height: 1.25; }
+.svp-fig .sp .bx { overflow-wrap: anywhere; }
+.svp-fig .sp small { display: block; color: var(--soft); font-size: 0.8rem; }
+.svp-fig table { font-size: 0.95rem; margin: 0; }
+.svp-fig td.hot { font-weight: 500; }
+.svp-fig * + * { margin-top: 0; }
+.svp-fig > * + * { margin-top: 6px; }
+
+/* Question cards */
+.sl-markdown-content details { margin: 0.5rem 0 1.5rem; }
+.sl-markdown-content details > summary { cursor: pointer; color: var(--sl-color-text-accent); }
+/* Long question pages: keep question headings readable, not huge. */
+.sl-markdown-content:has(details.svp-q) :is(h3, h4) { font-size: var(--sl-text-h4); }
+.sl-markdown-content details.svp-q { border-inline-start: 2px solid var(--sl-color-gray-5); padding-inline-start: 1rem; }
